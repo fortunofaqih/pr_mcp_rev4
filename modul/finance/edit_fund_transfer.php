@@ -625,7 +625,11 @@ $tglTahun = date('y', strtotime($data['tanggal']));
     }
 
     function terbilangEnglish(angka, mataUang = 'USD') {
-        if (angka === 0) return 'Zero ' + mataUang;
+        const raw = String(angka).trim().replace(',', '.');
+        if (!/^\d+(?:\.\d*)?$/.test(raw)) return '';
+        const [integer, fraction = ''] = raw.split('.');
+        const decimal = fraction.replace(/0+$/, '');
+        const digitWords = ['Zero', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'];
         const satuan = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'];
         const belasan = ['Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
         const puluhan = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
@@ -645,7 +649,7 @@ $tglTahun = date('y', strtotime($data['tanggal']));
             }
             return '';
         }
-        let parts = [], num = Math.floor(angka), i = 0;
+        let parts = [], num = Number(integer), i = 0;
         while (num > 0) {
             let seg = num % 1000;
             if (seg > 0) {
@@ -656,7 +660,9 @@ $tglTahun = date('y', strtotime($data['tanggal']));
             num = Math.floor(num / 1000);
             i++;
         }
-        return parts.reverse().join(' ').trim().replace(/\s+/g, ' ') + ' ' + mataUang;
+        let result = parts.reverse().join(' ').trim().replace(/\s+/g, ' ') || 'Zero';
+        if (decimal) result += ' point ' + decimal.split('').map(d => digitWords[Number(d)]).join(' ');
+        return result + ' ' + mataUang;
     }
 
     function formatRupiah(n) {
@@ -690,7 +696,7 @@ $tglTahun = date('y', strtotime($data['tanggal']));
         }
 
         valas = isNaN(valas) ? 0 : valas;
-        let t = (mataUang === 'USD' || mataUang === 'EUR' || mataUang === 'SGD' || mataUang === 'CNY') ? terbilangEnglish(Math.round(valas), mataUang) : terbilang(Math.round(valas));
+        let t = (mataUang === 'USD' || mataUang === 'EUR' || mataUang === 'SGD' || mataUang === 'CNY') ? terbilangEnglish(valasRaw, mataUang) : terbilang(Math.round(valas));
         document.getElementById('terbilangDisplay').textContent = t;
         document.getElementById('terbilang').value = t;
     }

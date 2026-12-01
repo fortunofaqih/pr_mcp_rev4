@@ -769,7 +769,11 @@ require_once __DIR__ . '/../../config/koneksi.php';
     }
 
     function terbilangEnglish(angka, mataUang = 'USD') {
-        if (angka === 0) return 'Zero ' + mataUang;
+        const raw = String(angka).trim().replace(',', '.');
+        if (!/^\d+(?:\.\d*)?$/.test(raw)) return '';
+        const [integer, fraction = ''] = raw.split('.');
+        const decimal = fraction.replace(/0+$/, '');
+        const digitWords = ['Zero', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'];
         
         const satuan = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine'];
         const belasan = ['Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
@@ -792,7 +796,7 @@ require_once __DIR__ . '/../../config/koneksi.php';
             return '';
         }
         
-        let parts = [], num = Math.floor(angka), i = 0;
+        let parts = [], num = Number(integer), i = 0;
         while (num > 0) {
             let seg = num % 1000;
             if (seg > 0) {
@@ -804,7 +808,8 @@ require_once __DIR__ . '/../../config/koneksi.php';
             i++;
         }
         
-        let result = parts.reverse().join(' ').trim().replace(/\s+/g, ' ');
+        let result = parts.reverse().join(' ').trim().replace(/\s+/g, ' ') || 'Zero';
+        if (decimal) result += ' point ' + decimal.split('').map(d => digitWords[Number(d)]).join(' ');
         return result + ' ' + mataUang;
     }
 
@@ -847,8 +852,8 @@ require_once __DIR__ . '/../../config/koneksi.php';
 
     // ===== TERBILANG BERDASARKAN JUMLAH VALAS =====
     let t = '';
-    if (mataUang === 'USD' || mataUang === 'EUR' || mataUang === 'SGD' || mataUang === 'CNY') {
-        t = terbilangEnglish(Math.round(valas), mataUang);
+    if (mataUang === 'USD' || mataUang === 'EUR' || mataUang === 'SGD' || mataUang === 'SGD' || mataUang === 'CNY') {
+        t = terbilangEnglish(valasRaw, mataUang);
     } else {
         t = terbilang(Math.round(valas));
     }
