@@ -1,7 +1,7 @@
 <?php
 session_start();
-include '../../config/koneksi.php';
-include '../../auth/check_session.php';
+require_once __DIR__ . '/../../config/koneksi.php';
+require_once __DIR__ . '/../../auth/check_session.php';
 
 // Pastikan menerima ID Bon dan ID Log (dari link hapus yang baru)
 if (isset($_GET['id']) && isset($_GET['id_log'])) {

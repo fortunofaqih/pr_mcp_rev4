@@ -70,6 +70,18 @@ if(isset($_POST['simpan'])){
         if($qty <= 0) continue;
         
         $plat_item  = mysqli_real_escape_string($koneksi, trim($plat_nomors[$idx] ?? ''));
+        // Hubungkan pengambilan stok dengan identitas permanen kendaraan.
+        $id_mobil_sql = 'NULL';
+        if ($plat_item !== '') {
+            $q_mobil = mysqli_query($koneksi, "SELECT id_mobil FROM master_mobil WHERE plat_nomor = '$plat_item' AND status_aktif = 'AKTIF' LIMIT 2");
+            if (!$q_mobil || mysqli_num_rows($q_mobil) !== 1) {
+                mysqli_query($koneksi, "ROLLBACK");
+                echo "<script>alert('Unit kendaraan tidak ditemukan atau tidak unik. Pilih ulang unit.'); window.location='pengambilan.php';</script>";
+                exit;
+            }
+            $mobil_item = mysqli_fetch_assoc($q_mobil);
+            $id_mobil_sql = (string)(int)$mobil_item['id_mobil'];
+        }
         $keperluan  = mysqli_real_escape_string($koneksi, strtoupper(trim($keperluan_items[$idx] ?? '')));
         $waktu_sekarang = date('H:i:s');
         $tgl_full = "$tgl $waktu_sekarang";
@@ -83,8 +95,8 @@ if(isset($_POST['simpan'])){
         $id_log_baru = mysqli_insert_id($koneksi);
 
         // 2. Insert ke bon_permintaan
-        $q_bon = mysqli_query($koneksi, "INSERT INTO bon_permintaan (id_log, no_permintaan, id_barang, tgl_keluar, qty_keluar, penerima, keperluan, plat_nomor) 
-                         VALUES ('$id_log_baru', '$no_req', '$id_barang', '$tgl', '$qty', '$penerima', '$keperluan', '$plat_item')");
+        $q_bon = mysqli_query($koneksi, "INSERT INTO bon_permintaan (id_log, no_permintaan, id_barang, tgl_keluar, qty_keluar, penerima, keperluan, plat_nomor, id_mobil) 
+                         VALUES ('$id_log_baru', '$no_req', '$id_barang', '$tgl', '$qty', '$penerima', '$keperluan', '$plat_item', $id_mobil_sql)");
         
         if(is_null($id_cetak)) $id_cetak = mysqli_insert_id($koneksi); 
 
