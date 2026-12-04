@@ -17,16 +17,32 @@ $filter_kondisi  = isset($_GET['kondisi'])  ? $_GET['kondisi']  : '';
 $filter_status   = isset($_GET['status'])   ? $_GET['status']   : 'AKTIF';
 $filter_lokasi   = isset($_GET['lokasi'])   ? $_GET['lokasi']   : '';
 $filter_keyword  = isset($_GET['keyword'])  ? $_GET['keyword']  : '';
+$filter_tgl_awal = isset($_GET['tanggal_awal'])  ? $_GET['tanggal_awal']  : '';
+$filter_tgl_akhir = isset($_GET['tanggal_akhir']) ? $_GET['tanggal_akhir'] : '';
 
 $where = "WHERE 1=1";
-if ($filter_kondisi)  $where .= " AND a.kondisi    = '" . mysqli_real_escape_string($koneksi, $filter_kondisi) . "'";
-if ($filter_status)   $where .= " AND a.status_asset = '" . mysqli_real_escape_string($koneksi, $filter_status) . "'";
-if ($filter_lokasi)   $where .= " AND a.lokasi      = '" . mysqli_real_escape_string($koneksi, $filter_lokasi) . "'";
-if ($filter_keyword)  $where .= " AND (a.kode_asset LIKE '%" . mysqli_real_escape_string($koneksi, $filter_keyword) . "%'
-                                    OR a.nama_asset  LIKE '%" . mysqli_real_escape_string($koneksi, $filter_keyword) . "%'
-                                    OR a.merk        LIKE '%" . mysqli_real_escape_string($koneksi, $filter_keyword) . "%'
-                                    OR a.keterangan LIKE '%" . mysqli_real_escape_string($koneksi, $filter_keyword) . "%'
-                                    OR a.pengguna    LIKE '%" . mysqli_real_escape_string($koneksi, $filter_keyword) . "%')";
+if ($filter_kondisi) {
+    $where .= " AND a.kondisi = '" . mysqli_real_escape_string($koneksi, $filter_kondisi) . "'";
+}
+if ($filter_status) {
+    $where .= " AND a.status_asset = '" . mysqli_real_escape_string($koneksi, $filter_status) . "'";
+}
+if ($filter_lokasi) {
+    $where .= " AND a.lokasi = '" . mysqli_real_escape_string($koneksi, $filter_lokasi) . "'";
+}
+if ($filter_keyword) {
+    $kw = mysqli_real_escape_string($koneksi, $filter_keyword);
+    $where .= " AND (a.kode_asset LIKE '%$kw%' OR a.nama_asset LIKE '%$kw%'";
+    $where .= " OR a.merk LIKE '%$kw%' OR a.keterangan LIKE '%$kw%'";
+    $where .= " OR a.pengguna LIKE '%$kw%')";
+}
+if ($filter_tgl_awal && $filter_tgl_akhir) {
+    $where .= " AND a.tgl_perolehan BETWEEN '" . mysqli_real_escape_string($koneksi, $filter_tgl_awal) . "' AND '" . mysqli_real_escape_string($koneksi, $filter_tgl_akhir) . "'";
+} elseif ($filter_tgl_awal) {
+    $where .= " AND a.tgl_perolehan >= '" . mysqli_real_escape_string($koneksi, $filter_tgl_awal) . "'";
+} elseif ($filter_tgl_akhir) {
+    $where .= " AND a.tgl_perolehan <= '" . mysqli_real_escape_string($koneksi, $filter_tgl_akhir) . "'";
+}
 
 $query = "SELECT a.* FROM master_it_asset a $where ORDER BY a.created_at DESC";
 $result = mysqli_query($koneksi, $query);
@@ -157,7 +173,7 @@ require_once __DIR__ . '/../../header_it.php';
                 <a href="sinkron_pembelian.php" class="btn btn-purple btn-sm fw-bold" style="background:#764ba2;color:white;">
                     <i class="fas fa-sync me-1"></i> Sinkron Dari Pembelian
                 </a>
-               <a href="report_asset.php?kondisi=<?= $filter_kondisi ?>&status=<?= $filter_status ?>&lokasi=<?= urlencode($filter_lokasi) ?>&keyword=<?= urlencode($filter_keyword) ?>" 
+               <a href="report_asset.php?kondisi=<?= $filter_kondisi ?>&status=<?= $filter_status ?>&lokasi=<?= urlencode($filter_lokasi) ?>&keyword=<?= urlencode($filter_keyword) ?>&tanggal_awal=<?= urlencode($filter_tgl_awal) ?>&tanggal_akhir=<?= urlencode($filter_tgl_akhir) ?>" \n
                 class="btn btn-success btn-sm fw-bold">
                     <i class="fas fa-file-excel me-1"></i> Export Excel
                 </a>
@@ -195,11 +211,23 @@ require_once __DIR__ . '/../../header_it.php';
                     <?php endwhile; ?>
                 </select>
             </div>
-            <div class="col-6 col-md-3 d-flex gap-2">
-                <button type="submit" class="btn btn-primary btn-sm flex-fill">
+            <div class="col-12 col-md-4">
+                <div class="row g-2 align-items-end">
+                    <div class="col-6">
+                        <label class="form-label small mb-0">Tgl Awal</label>
+                        <input type="date" name="tanggal_awal" class="form-control form-control-sm" value="<?= htmlspecialchars($filter_tgl_awal) ?>">
+                    </div>
+                    <div class="col-6">
+                        <label class="form-label small mb-0">Tgl Akhir</label>
+                        <input type="date" name="tanggal_akhir" class="form-control form-control-sm" value="<?= htmlspecialchars($filter_tgl_akhir) ?>">
+                    </div>
+                </div>
+            </div>
+            <div class="col-6 col-md-3 d-flex align-items-end gap-2">
+                <button type="submit" class="btn btn-primary btn-sm flex-fill d-flex justify-content-center align-items-center">
                     <i class="fas fa-search me-1"></i> Filter
                 </button>
-                <a href="index.php" class="btn btn-secondary btn-sm flex-fill">
+                <a href="index.php" class="btn btn-secondary btn-sm flex-fill d-flex justify-content-center align-items-center">
                     <i class="fas fa-times me-1"></i> Reset
                 </a>
             </div>

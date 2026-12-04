@@ -26,6 +26,8 @@ $filter_kondisi = $_GET['kondisi'] ?? '';
 $filter_status  = $_GET['status']  ?? '';
 $filter_lokasi  = $_GET['lokasi']  ?? '';
 $filter_keyword = $_GET['keyword'] ?? '';
+$filter_tgl_awal = $_GET['tanggal_awal']  ?? '';
+$filter_tgl_akhir = $_GET['tanggal_akhir'] ?? '';
 
 $where = "WHERE 1=1";
 if ($filter_kondisi) {
@@ -42,6 +44,13 @@ if ($filter_keyword) {
     $where .= " AND (a.kode_asset LIKE '%$kw%' OR a.nama_asset LIKE '%$kw%'
                   OR a.merk LIKE '%$kw%' OR a.serial_number LIKE '%$kw%'
                   OR a.pengguna LIKE '%$kw%')";
+}
+if ($filter_tgl_awal && $filter_tgl_akhir) {
+    $where .= " AND a.tgl_perolehan BETWEEN '" . mysqli_real_escape_string($koneksi, $filter_tgl_awal) . "' AND '" . mysqli_real_escape_string($koneksi, $filter_tgl_akhir) . "'\n";
+} elseif ($filter_tgl_awal) {
+    $where .= " AND a.tgl_perolehan >= '" . mysqli_real_escape_string($koneksi, $filter_tgl_awal) . "'\n";
+} elseif ($filter_tgl_akhir) {
+    $where .= " AND a.tgl_perolehan <= '" . mysqli_real_escape_string($koneksi, $filter_tgl_akhir) . "'\n";
 }
 
 // ============================================================
@@ -139,6 +148,21 @@ echo "\xEF\xBB\xBF"; // BOM UTF-8
 </style>
 </head>
 <body>
+
+<?php
+// Tampilkan ringkasan filter yang diterapkan di header Excel
+$filter_labels = [];
+if ($filter_kondisi)    $filter_labels[] = "Kondisi: $filter_kondisi";
+if ($filter_status)     $filter_labels[] = "Status: $filter_status";
+if ($filter_lokasi)     $filter_labels[] = "Lokasi: $filter_lokasi";
+if ($filter_keyword)    $filter_labels[] = "Keyword: $filter_keyword";
+if ($filter_tgl_awal)   $filter_labels[] = "Tgl Awal: $filter_tgl_awal";
+if ($filter_tgl_akhir)  $filter_labels[] = "Tgl Akhir: $filter_tgl_akhir";
+$filter_text = $filter_labels ? implode(' | ', $filter_labels) : 'Semua data';
+?>
+<div style="font-weight:bold; background:#D9E1F2; border:1px solid #999; padding:6px; margin-bottom:10px; font-size:10pt;">
+    Filter diterapkan: <?= htmlspecialchars($filter_text) ?>
+</div>
 
 <?php
 $no_asset = 1;
