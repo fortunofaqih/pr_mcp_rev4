@@ -3,7 +3,6 @@ $page_title = "IT Asset Management";
 require_once __DIR__ . '/../../config/koneksi.php';
 require_once __DIR__ . '/../../auth/check_session.php';
 
-
 $role = $_SESSION['role'];
 $nama = $_SESSION['nama'];
 
@@ -12,13 +11,18 @@ $list_kondisi = [];
 while ($row = mysqli_fetch_assoc($q_kondisi)) {
     $list_kondisi[] = $row;
 }
+
 // ===== FILTER =====
-$filter_kondisi  = isset($_GET['kondisi'])  ? $_GET['kondisi']  : '';
-$filter_status   = isset($_GET['status'])   ? $_GET['status']   : 'AKTIF';
-$filter_lokasi   = isset($_GET['lokasi'])   ? $_GET['lokasi']   : '';
-$filter_keyword  = isset($_GET['keyword'])  ? $_GET['keyword']  : '';
-$filter_tgl_awal = isset($_GET['tanggal_awal'])  ? $_GET['tanggal_awal']  : '';
+$filter_kondisi   = isset($_GET['kondisi'])  ? $_GET['kondisi']  : '';
+$filter_status    = isset($_GET['status'])   ? $_GET['status']   : 'AKTIF';
+$filter_lokasi    = isset($_GET['lokasi'])   ? $_GET['lokasi']   : '';
+$filter_keyword   = isset($_GET['keyword'])  ? $_GET['keyword']  : '';
+$filter_tgl_awal  = isset($_GET['tanggal_awal'])  ? $_GET['tanggal_awal']  : '';
 $filter_tgl_akhir = isset($_GET['tanggal_akhir']) ? $_GET['tanggal_akhir'] : '';
+
+// Sanitasi filter tanggal (dipakai di beberapa tempat)
+$safe_tgl_awal  = mysqli_real_escape_string($koneksi, $filter_tgl_awal);
+$safe_tgl_akhir = mysqli_real_escape_string($koneksi, $filter_tgl_akhir);
 
 $where = "WHERE 1=1";
 if ($filter_kondisi) {
@@ -36,18 +40,46 @@ if ($filter_keyword) {
     $where .= " OR a.merk LIKE '%$kw%' OR a.keterangan LIKE '%$kw%'";
     $where .= " OR a.pengguna LIKE '%$kw%')";
 }
+
+// ===== FILTER TANGGAL: Berdasarkan RIWAYAT (tr_it_asset_history.tgl_kejadian) =====
+// Interpretasi A: tampilkan aset yang punya aktivitas/riwayat di rentang tanggal
+$where_history_date = "";
 if ($filter_tgl_awal && $filter_tgl_akhir) {
-    $where .= " AND a.tgl_perolehan BETWEEN '" . mysqli_real_escape_string($koneksi, $filter_tgl_awal) . "' AND '" . mysqli_real_escape_string($koneksi, $filter_tgl_akhir) . "'";
+    $where_history_date = " AND h.tgl_kejadian BETWEEN '$safe_tgl_awal' AND '$safe_tgl_akhir'";
+    $where .= " AND EXISTS (
+        SELECT 1 FROM tr_it_asset_history h
+        WHERE h.id_asset = a.id_asset
+        $where_history_date
+    )";
 } elseif ($filter_tgl_awal) {
-    $where .= " AND a.tgl_perolehan >= '" . mysqli_real_escape_string($koneksi, $filter_tgl_awal) . "'";
+    $where_history_date = " AND h.tgl_kejadian >= '$safe_tgl_awal'";
+    $where .= " AND EXISTS (
+        SELECT 1 FROM tr_it_asset_history h
+        WHERE h.id_asset = a.id_asset
+        $where_history_date
+    )";
 } elseif ($filter_tgl_akhir) {
-    $where .= " AND a.tgl_perolehan <= '" . mysqli_real_escape_string($koneksi, $filter_tgl_akhir) . "'";
+    $where_history_date = " AND h.tgl_kejadian <= '$safe_tgl_akhir'";
+    $where .= " AND EXISTS (
+        SELECT 1 FROM tr_it_asset_history h
+        WHERE h.id_asset = a.id_asset
+        $where_history_date
+    )";
 }
 
-$query = "SELECT a.* FROM master_it_asset a $where ORDER BY a.created_at DESC";
+// Query utama + ambil tanggal riwayat terakhir dalam rentang filter
+$query = "SELECT a.*,
+          (SELECT MAX(h.tgl_kejadian) 
+           FROM tr_it_asset_history h 
+           WHERE h.id_asset = a.id_asset
+           $where_history_date
+          ) AS tgl_history_terakhir
+          FROM master_it_asset a 
+          $where 
+          ORDER BY a.created_at DESC";
 $result = mysqli_query($koneksi, $query);
 
-// Summary cards
+// Summary cards (tetap pakai kondisi aset, tidak terpengaruh filter tanggal history)
 $q_total    = mysqli_query($koneksi, "SELECT COUNT(*) as c FROM master_it_asset WHERE status_asset='AKTIF'");
 $q_bagus    = mysqli_query($koneksi, "SELECT COUNT(*) as c FROM master_it_asset WHERE kondisi='BAGUS' AND status_asset='AKTIF'");
 $q_rusak    = mysqli_query($koneksi, "SELECT COUNT(*) as c FROM master_it_asset WHERE kondisi='RUSAK' AND status_asset='AKTIF'");
@@ -82,11 +114,11 @@ $additional_css = '
     .garansi-ok     { color: #198754; }
     .garansi-warn   { color: #fd7e14; }
     .sync-alert { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; border: none; }
+    .badge-history { background: #e7f1ff; color: #0d6efd; border: 1px solid #b6d4fe; }
 </style>';
 
 // ✅ INCLUDE HEADER SETELAH $additional_css siap
 require_once __DIR__ . '/../../header_it.php';
-
 
 ?>
 
@@ -173,7 +205,7 @@ require_once __DIR__ . '/../../header_it.php';
                 <a href="sinkron_pembelian.php" class="btn btn-purple btn-sm fw-bold" style="background:#764ba2;color:white;">
                     <i class="fas fa-sync me-1"></i> Sinkron Dari Pembelian
                 </a>
-               <a href="report_asset.php?kondisi=<?= $filter_kondisi ?>&status=<?= $filter_status ?>&lokasi=<?= urlencode($filter_lokasi) ?>&keyword=<?= urlencode($filter_keyword) ?>&tanggal_awal=<?= urlencode($filter_tgl_awal) ?>&tanggal_akhir=<?= urlencode($filter_tgl_akhir) ?>" \n
+               <a href="report_asset.php?kondisi=<?= $filter_kondisi ?>&status=<?= $filter_status ?>&lokasi=<?= urlencode($filter_lokasi) ?>&keyword=<?= urlencode($filter_keyword) ?>&tanggal_awal=<?= urlencode($filter_tgl_awal) ?>&tanggal_akhir=<?= urlencode($filter_tgl_akhir) ?>"
                 class="btn btn-success btn-sm fw-bold">
                     <i class="fas fa-file-excel me-1"></i> Export Excel
                 </a>
@@ -183,18 +215,18 @@ require_once __DIR__ . '/../../header_it.php';
         <!-- Filter -->
         <form method="GET" class="row g-2">
             <div class="col-12 col-md-3">
-                <input type="text" name="keyword" class="form-control form-control-sm" placeholder="Cari nama, kode,keterangan, pengguna..." value="<?= htmlspecialchars($filter_keyword) ?>">
+                <input type="text" name="keyword" class="form-control form-control-sm" placeholder="Cari nama, kode, keterangan, pengguna..." value="<?= htmlspecialchars($filter_keyword) ?>">
             </div>
            <div class="col-6 col-md-2">
-				<select name="kondisi" class="form-select form-select-sm">
-					<option value="">Semua Kondisi</option>
-					<?php foreach ($list_kondisi as $k): ?>
-					<option value="<?= htmlspecialchars($k['nama_kondisi']) ?>" <?= $filter_kondisi == $k['nama_kondisi'] ? 'selected' : '' ?>>
-						<?= htmlspecialchars($k['nama_kondisi']) ?>
-					</option>
-					<?php endforeach; ?>
-				</select>
-			</div>
+                <select name="kondisi" class="form-select form-select-sm">
+                    <option value="">Semua Kondisi</option>
+                    <?php foreach ($list_kondisi as $k): ?>
+                    <option value="<?= htmlspecialchars($k['nama_kondisi']) ?>" <?= $filter_kondisi == $k['nama_kondisi'] ? 'selected' : '' ?>>
+                        <?= htmlspecialchars($k['nama_kondisi']) ?>
+                    </option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
             <div class="col-6 col-md-2">
                 <select name="status" class="form-select form-select-sm">
                     <option value="">Semua Status</option>
@@ -214,11 +246,11 @@ require_once __DIR__ . '/../../header_it.php';
             <div class="col-12 col-md-4">
                 <div class="row g-2 align-items-end">
                     <div class="col-6">
-                        <label class="form-label small mb-0">Tgl Awal</label>
+                        <label class="form-label small mb-0">Tgl Riwayat Awal</label>
                         <input type="date" name="tanggal_awal" class="form-control form-control-sm" value="<?= htmlspecialchars($filter_tgl_awal) ?>">
                     </div>
                     <div class="col-6">
-                        <label class="form-label small mb-0">Tgl Akhir</label>
+                        <label class="form-label small mb-0">Tgl Riwayat Akhir</label>
                         <input type="date" name="tanggal_akhir" class="form-control form-control-sm" value="<?= htmlspecialchars($filter_tgl_akhir) ?>">
                     </div>
                 </div>
@@ -232,6 +264,23 @@ require_once __DIR__ . '/../../header_it.php';
                 </a>
             </div>
         </form>
+
+        <?php if ($filter_tgl_awal || $filter_tgl_akhir): ?>
+        <div class="alert alert-info py-2 px-3 mt-3 mb-0 small d-flex align-items-center gap-2">
+            <i class="fas fa-info-circle"></i>
+            <span>
+                Menampilkan aset yang <strong>memiliki riwayat aktivitas</strong>
+                <?php if ($filter_tgl_awal && $filter_tgl_akhir): ?>
+                    antara <strong><?= date('d/m/Y', strtotime($filter_tgl_awal)) ?></strong>
+                    s/d <strong><?= date('d/m/Y', strtotime($filter_tgl_akhir)) ?></strong>
+                <?php elseif ($filter_tgl_awal): ?>
+                    sejak <strong><?= date('d/m/Y', strtotime($filter_tgl_awal)) ?></strong>
+                <?php else: ?>
+                    sampai <strong><?= date('d/m/Y', strtotime($filter_tgl_akhir)) ?></strong>
+                <?php endif; ?>.
+            </span>
+        </div>
+        <?php endif; ?>
     </div>
 </div>
 
@@ -247,9 +296,12 @@ require_once __DIR__ . '/../../header_it.php';
                         <th>Nama Barang / Merk</th>
                         <th class="d-none d-md-table-cell">Keterangan</th>
                         <th class="d-none d-md-table-cell">Lokasi / Pengguna</th>
-						<th class="d-none d-md-table-cell">Keterangan Penempatan</th>
+                        <th class="d-none d-md-table-cell">Keterangan Penempatan</th>
                         <th class="text-center">Kondisi</th>
                         <th class="d-none d-lg-table-cell text-center">Garansi</th>
+                        <?php if ($filter_tgl_awal || $filter_tgl_akhir): ?>
+                        <th class="d-none d-lg-table-cell text-center">Riwayat Terakhir</th>
+                        <?php endif; ?>
                         <th class="d-none d-md-table-cell">Sumber</th>
                         <th class="text-center" style="width:120px;">Aksi</th>
                     </tr>
@@ -260,9 +312,13 @@ require_once __DIR__ . '/../../header_it.php';
                 if (mysqli_num_rows($result) == 0):
                 ?>
                     <tr>
-                        <td colspan="10" class="text-center py-4 text-muted">
+                        <td colspan="<?= ($filter_tgl_awal || $filter_tgl_akhir) ? '11' : '10' ?>" class="text-center py-4 text-muted">
                             <i class="fas fa-inbox fa-2x d-block mb-2"></i>
-                            Belum ada data aset IT
+                            <?php if ($filter_tgl_awal || $filter_tgl_akhir): ?>
+                                Tidak ada aset dengan riwayat aktivitas pada rentang tanggal tersebut
+                            <?php else: ?>
+                                Belum ada data aset IT
+                            <?php endif; ?>
                         </td>
                     </tr>
                 <?php else: while($row = mysqli_fetch_assoc($result)): ?>
@@ -314,22 +370,33 @@ require_once __DIR__ . '/../../header_it.php';
                             <?= $row['keterangan'] ? htmlspecialchars($row['keterangan']) : '-' ?>
                         </td>
                        <td class="d-none d-md-table-cell">
-						<?php if ($row['lokasi']): ?>
-						<div><i class="fas fa-map-marker-alt text-muted me-1" style="font-size:0.7rem;"></i><?= htmlspecialchars($row['lokasi']) ?></div>
-						<?php endif; ?>
-						<?php if ($row['pengguna']): ?>
-						<small class="text-muted"><i class="fas fa-user me-1" style="font-size:0.7rem;"></i><?= htmlspecialchars($row['pengguna']) ?></small>
-						<?php endif; ?>
-					</td>
-						<td class="d-none d-md-table-cell text-muted">
-							<?= $row['keterangan_penempatan'] ? htmlspecialchars($row['keterangan_penempatan']) : '-' ?>
-						</td>
+                        <?php if ($row['lokasi']): ?>
+                        <div><i class="fas fa-map-marker-alt text-muted me-1" style="font-size:0.7rem;"></i><?= htmlspecialchars($row['lokasi']) ?></div>
+                        <?php endif; ?>
+                        <?php if ($row['pengguna']): ?>
+                        <small class="text-muted"><i class="fas fa-user me-1" style="font-size:0.7rem;"></i><?= htmlspecialchars($row['pengguna']) ?></small>
+                        <?php endif; ?>
+                    </td>
+                        <td class="d-none d-md-table-cell text-muted">
+                            <?= $row['keterangan_penempatan'] ? htmlspecialchars($row['keterangan_penempatan']) : '-' ?>
+                        </td>
                         <td class="text-center">
                             <span class="badge bg-<?= $kondisi_class ?>"><?= $row['kondisi'] ?></span>
                         </td>
                         <td class="d-none d-lg-table-cell text-center">
                             <span class="<?= $garansi_class ?> small"><?= $garansi_info ?></span>
                         </td>
+                        <?php if ($filter_tgl_awal || $filter_tgl_akhir): ?>
+                        <td class="d-none d-lg-table-cell text-center">
+                            <?php if (!empty($row['tgl_history_terakhir'])): ?>
+                                <span class="badge badge-history">
+                                    <i class="fas fa-history me-1"></i><?= date('d/m/Y', strtotime($row['tgl_history_terakhir'])) ?>
+                                </span>
+                            <?php else: ?>
+                                <span class="text-muted">-</span>
+                            <?php endif; ?>
+                        </td>
+                        <?php endif; ?>
                         <td class="d-none d-md-table-cell text-center">
                             <?php if ($row['sumber_perolehan'] == 'PEMBELIAN'): ?>
                             <span class="badge bg-info text-dark" style="font-size:0.65rem;">PEMBELIAN</span>
@@ -357,7 +424,10 @@ require_once __DIR__ . '/../../header_it.php';
         </div>
     </div>
     <div class="card-footer text-muted small">
-        Total: <strong><?= mysqli_num_rows(mysqli_query($koneksi, $query)) ?></strong> aset ditemukan
+        Total: <strong><?= mysqli_num_rows($result) ?></strong> aset ditemukan
+        <?php if ($filter_tgl_awal || $filter_tgl_akhir): ?>
+            <span class="text-muted">(difilter berdasarkan riwayat aktivitas)</span>
+        <?php endif; ?>
     </div>
 </div>
 
