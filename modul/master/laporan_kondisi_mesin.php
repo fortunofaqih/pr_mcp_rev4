@@ -13,6 +13,8 @@ $bulan = isset($_GET['bulan']) ? (int) $_GET['bulan'] : (int) date('m');
 $tahun = isset($_GET['tahun']) ? (int) $_GET['tahun'] : (int) date('Y');
 if ($bulan < 1 || $bulan > 12) $bulan = (int) date('m');
 $bulan_str = sprintf('%02d', $bulan);
+require_once __DIR__ . "/gd_mesin_helper.php";
+gd_init();
 ?>
 <!DOCTYPE html>
 <html lang="id">
@@ -237,7 +239,7 @@ $bulan_str = sprintf('%02d', $bulan);
                         <?php
                         $stmt_riwayat = mysqli_prepare($koneksi, "
                             SELECT km.kondisi_mesin, km.start_date, km.end_date, 
-                                   mm.id_mesin, mm.name
+                                   mm.id_mesin, mm.name, (SELECT GROUP_CONCAT(k.ukuran ORDER BY k.ukuran SEPARATOR ', ') FROM kondisi_mesin_kawat g JOIN master_kawat k ON k.id_kawat=g.id_kawat WHERE g.id_kondisi_mesin=km.id_kondisi_mesin) AS ukuran_kawat
                             FROM kondisi_mesin km
                             JOIN master_mesin mm ON km.id_mesin = mm.id
                             WHERE MONTH(km.start_date) = ? AND YEAR(km.start_date) = ?
@@ -245,7 +247,7 @@ $bulan_str = sprintf('%02d', $bulan);
                         ");
                         mysqli_stmt_bind_param($stmt_riwayat, "ii", $bulan, $tahun);
                         mysqli_stmt_execute($stmt_riwayat);
-                        mysqli_stmt_bind_result($stmt_riwayat, $r_kondisi, $r_start, $r_end, $r_id_mesin, $r_name);
+                        mysqli_stmt_bind_result($stmt_riwayat, $r_kondisi, $r_start, $r_end, $r_id_mesin, $r_name, $r_ukuran);
 
                         $riwayat_grouped = [];
                         while (mysqli_stmt_fetch($stmt_riwayat)) {
@@ -255,6 +257,7 @@ $bulan_str = sprintf('%02d', $bulan);
                                 'kondisi' => $r_kondisi,
                                 'start'   => $r_start,
                                 'end'     => $r_end,
+                                 'ukuran' => $r_ukuran,
                             ];
                         }
                         mysqli_stmt_close($stmt_riwayat);
@@ -316,7 +319,7 @@ $bulan_str = sprintf('%02d', $bulan);
                                                     $badge = $badge_map[$ep['kondisi']] ?? 'bg-secondary';
                                                 ?>
                                                 <tr>
-                                                    <td><span class="badge <?= $badge ?>"><?= htmlspecialchars($ep['kondisi']) ?></span></td>
+                                                    <td><span class="badge <?= $badge ?>"><?= htmlspecialchars($ep['kondisi']) ?></span><?php if (!empty($ep['ukuran'])): ?><div class="small text-muted">Gulung Dinamo — Kawat: <?= htmlspecialchars($ep['ukuran']) ?> mm</div><?php endif; ?></td>
                                                     <td><?= $ep['start'] ? date('d-M-Y', strtotime($ep['start'])) : '-' ?></td>
                                                     <td><?= $ep['end'] ? date('d-M-Y', strtotime($ep['end'])) : '-' ?></td>
                                                     <td><?= $durasi ?></td>

@@ -4,6 +4,7 @@ session_start();
 require_once __DIR__ . '/../../config/koneksi.php';
 require_once __DIR__ . '/../../auth/check_session.php';
 require_once __DIR__ . '/kawat_helper.php';
+require_once __DIR__ . '/kawat_mesin_helper.php';
 
 if (($_SESSION['status'] ?? '') !== 'login') {
     header("location:../../login.php?pesan=belum_login");
@@ -134,12 +135,27 @@ function getSaldoAktifExclude(
 
 $syncMaster = kawat_sync_master_barang($koneksi, $user);
 $syncBeli   = kawat_sync_pembelian($koneksi, $user);
+km_sync_pr($koneksi);
+$kmData=km_data($koneksi);
+$_SESSION['csrf_km'] ??= bin2hex(random_bytes(32));
+if (isset($_POST['update_mesin_only'])) {
+    if (!is_string($_POST['csrf_km'] ?? null) || !hash_equals($_SESSION['csrf_km'], $_POST['csrf_km'])) { http_response_code(403); exit('Permintaan tidak valid.'); }
+    try {
+        [$idMesin,$idKondisi]=km_validate($koneksi,$_POST);
+        $id=(int)($_POST['id_transaksi'] ?? 0);
+        $s=$koneksi->prepare("UPDATE transaksi_kawat SET id_mesin=?,id_kondisi_mesin=?,updated_by=?,updated_at=NOW() WHERE id_transaksi=? AND status_transaksi='AKTIF' AND source_type='PEMBELIAN'");
+        $s->bind_param('iisi',$idMesin,$idKondisi,$user,$id); $s->execute(); $s->close();
+        $_SESSION['success']='Referensi mesin pembelian disimpan. Jika dikosongkan, referensi PR yang tersedia akan digunakan kembali.';
+    } catch (InvalidArgumentException $e) { $_SESSION['error']=$e->getMessage(); }
+    header('Location: master_kawat.php'); exit;
+}
 
 /* =========================================================
    UPDATE / EDIT TRANSAKSI MANUAL
    ========================================================= */
 
 if (isset($_POST['update_transaksi'])) {
+    if (!is_string($_POST['csrf_km'] ?? null) || !hash_equals($_SESSION['csrf_km'], $_POST['csrf_km'])) { http_response_code(403); exit('Permintaan tidak valid.'); }
 
     $idTransaksi = (int)($_POST['id_transaksi'] ?? 0);
     $tanggal      = $_POST['tanggal'] ?? date('Y-m-d');
@@ -239,6 +255,8 @@ if (isset($_POST['update_transaksi'])) {
         exit;
     }
 
+    try { [$idMesin,$idKondisi]=km_validate($koneksi,$_POST); }
+    catch (InvalidArgumentException $e) { $_SESSION['error']=$e->getMessage(); header('Location: master_kawat.php'); exit; }
     $jenisDb = $map[$jenisForm]['jenis_db'];
     $kondisi = $map[$jenisForm]['kondisi'];
     $arah    = $map[$jenisForm]['arah'];
@@ -278,6 +296,7 @@ if (isset($_POST['update_transaksi'])) {
         SET
             tanggal = ?,
             id_kawat = ?,
+            id_mesin = ?, id_kondisi_mesin = ?,
             jenis_mutasi = ?,
             kondisi = ?,
             arah = ?,
@@ -294,9 +313,10 @@ if (isset($_POST['update_transaksi'])) {
     ");
 
     $stmt->bind_param(
-        "sisssdidsssi",
+        "siiisssdidsssi",
         $tanggal,
         $idKawat,
+        $idMesin, $idKondisi,
         $jenisDb,
         $kondisi,
         $arah,
@@ -381,12 +401,13 @@ $sql = "
     SELECT
         t.*,
         k.ukuran,
-        s.nama_satuan
+        s.nama_satuan, m.id_mesin AS kode_mesin, m.name AS nama_mesin
     FROM transaksi_kawat t
     JOIN master_kawat k
         ON k.id_kawat = t.id_kawat
     LEFT JOIN master_satuan s
         ON s.id_satuan = t.id_satuan_asal
+    LEFT JOIN master_mesin m ON m.id=t.id_mesin
     $whereSql
     ORDER BY
         t.tanggal DESC,
@@ -522,6 +543,37 @@ $tot = $koneksi->query("
 
     FROM transaksi_kawat
 ")->fetch_assoc();
+
+// Informasi servis Gulung Dinamo (read-only, tidak mengikuti filter mutasi).
+$gdNotifikasi = [];
+$gdNotifikasiError = false;
+try {
+    $gdResult = $koneksi->query("SELECT km.id_kondisi_mesin, km.start_date,
+        m.id_mesin AS kode_mesin, m.name AS nama_mesin, k.ukuran
+        FROM kondisi_mesin km
+        JOIN master_mesin m ON m.id = km.id_mesin
+        LEFT JOIN kondisi_mesin_kawat g ON g.id_kondisi_mesin = km.id_kondisi_mesin
+        LEFT JOIN master_kawat k ON k.id_kawat = g.id_kawat
+        WHERE km.kondisi_mesin = 'GULUNG DINAMO' AND km.end_date IS NULL
+        ORDER BY km.start_date DESC, km.id_kondisi_mesin DESC, k.ukuran ASC");
+    if (!$gdResult) throw new RuntimeException('Query notifikasi gagal');
+    while ($gdRow = $gdResult->fetch_assoc()) {
+        $gdId = (int)$gdRow['id_kondisi_mesin'];
+        if (!isset($gdNotifikasi[$gdId])) {
+            $gdNotifikasi[$gdId] = $gdRow;
+            $gdNotifikasi[$gdId]['ukuran_list'] = [];
+        }
+        if ($gdRow['ukuran'] !== null) {
+            $gdUkuran = rtrim(rtrim(number_format((float)$gdRow['ukuran'], 2, '.', ''), '0'), '.');
+            // Kolom DECIMAL menyimpan angka dengan pecahan tetap.
+            $gdNotifikasi[$gdId]['ukuran_list'][] = str_replace('.', ',', $gdUkuran) . ' mm';
+        }
+    }
+    $gdResult->free();
+} catch (Throwable $gdException) {
+    $gdNotifikasiError = true;
+    error_log('Notifikasi Gulung Dinamo: ' . $gdException->getMessage());
+}
 
 ?>
 <!doctype html>
@@ -728,6 +780,37 @@ body {
 
     </div>
 
+
+    <!-- Notifikasi operasional Gulung Dinamo; tidak mengubah stok. -->
+    <?php if ($gdNotifikasiError): ?>
+        <div class="alert alert-warning mt-3 mb-3" role="alert">
+            Informasi Gulung Dinamo belum dapat dimuat. Hubungi administrator jika kendala berlanjut.
+        </div>
+    <?php elseif ($gdNotifikasi): ?>
+        <section class="card border-warning shadow-sm mt-3 mb-3" aria-label="Informasi Gulung Dinamo">
+            <div class="card-header bg-warning-subtle text-dark d-flex flex-wrap align-items-center justify-content-between gap-2">
+                <strong><i class="fas fa-bell me-2"></i> INFORMASI GULUNG DINAMO</strong>
+                <span class="badge bg-warning text-dark"><?= count($gdNotifikasi) ?> servis aktif</span>
+            </div>
+            <div class="card-body">
+                <p class="small text-muted mb-3">Terdapat mesin dalam proses gulung dinamo. Mohon pantau potensi pengembalian kawat bekas ke gudang kawat. Informasi ini bukan bukti penerimaan barang.</p>
+                <div class="row g-2">
+                    <?php foreach ($gdNotifikasi as $gdInfo): ?>
+                        <div class="col-12 col-md-6 col-xl-4">
+                            <div class="border rounded p-3 h-100">
+                                <div class="d-flex flex-wrap justify-content-between gap-1 mb-2">
+                                    <strong><?= h($gdInfo['kode_mesin']) ?> — <?= h($gdInfo['nama_mesin']) ?></strong>
+                                    <span class="badge bg-warning text-dark">MASIH DISERVICE</span>
+                                </div>
+                                <div class="small">Ukuran kawat: <strong><?= h($gdInfo['ukuran_list'] ? implode(', ', array_unique($gdInfo['ukuran_list'])) : 'Belum diisi') ?></strong></div>
+                                <div class="small">Tanggal mulai: <?= h($gdInfo['start_date'] ? date('d-m-Y', strtotime($gdInfo['start_date'])) : '-') ?></div>
+                            </div>
+                        </div>
+                    <?php endforeach; ?>
+                </div>
+            </div>
+        </section>
+    <?php endif; ?>
 
     <div class="body-card">
 
@@ -1073,6 +1156,7 @@ body {
                     <th>Masuk</th>
                     <th>Keluar</th>
                     <th>Referensi</th>
+                    <th>Mesin</th>
                     <th>Keterangan</th>
                     <th>User</th>
                     <th>Aksi</th>
@@ -1204,6 +1288,16 @@ body {
 
 
                             <td>
+                                <?= h($r['kode_mesin'] ?? ($r['id_mesin'] ? 'ID '.$r['id_mesin'] : '-')) ?> <?= h($r['nama_mesin'] ?? '') ?>
+                                <?php if ($r['id_kondisi_mesin']): ?><div class="small-muted">Gulung dinamo #<?= (int)$r['id_kondisi_mesin'] ?></div><?php endif; ?>
+                                <?php if ($isPembelian && $r['status_transaksi']==='AKTIF'): ?>
+                                <details><summary class="small text-primary">Isi / Edit Mesin</summary><form method="post">
+                                <input type="hidden" name="csrf_km" value="<?= h($_SESSION['csrf_km']) ?>"><input type="hidden" name="id_transaksi" value="<?= (int)$r['id_transaksi'] ?>">
+                                <?php km_fields($kmData,$r['id_mesin'],$r['id_kondisi_mesin']); ?>
+                                <button class="btn btn-sm btn-outline-primary mt-1" name="update_mesin_only" value="1">Simpan Mesin</button></form></details>
+                                <?php endif; ?>
+                            </td>
+                            <td>
 
                                 <?= h($r['keterangan'] ?: '-') ?>
 
@@ -1285,6 +1379,7 @@ body {
                                 <div class="modal-content">
 
                                     <form method="post">
+                                        <input type="hidden" name="csrf_km" value="<?= h($_SESSION['csrf_km']) ?>">
 
                                         <div class="modal-header bg-warning">
 
@@ -1463,6 +1558,7 @@ body {
                                                 </div>
 
 
+                                                <div class="col-12"><?php km_fields($kmData,$r['id_mesin'],$r['id_kondisi_mesin']); ?></div>
                                                 <div class="col-md-6">
 
                                                     <label class="form-label fw-bold">
@@ -1644,7 +1740,7 @@ body {
                     <tr>
 
                         <td
-                            colspan="11"
+                            colspan="12"
                             class="text-center text-muted py-4"
                         >
                             Belum ada transaksi kawat.
@@ -1713,5 +1809,6 @@ document.querySelectorAll('.modal').forEach(function(modal) {
 
 </script>
 
+<?php km_script(); ?>
 </body>
 </html>

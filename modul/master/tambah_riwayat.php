@@ -3,6 +3,7 @@ session_start();
 require_once __DIR__ . '/../../config/koneksi.php';
 require_once __DIR__ . '/../../auth/check_session.php';
 require_once __DIR__ . '/kawat_helper.php';
+require_once __DIR__ . '/kawat_mesin_helper.php';
 
 if (($_SESSION['status'] ?? '') !== 'login') {
     header("location:../../login.php?pesan=belum_login");
@@ -14,6 +15,9 @@ $user = $_SESSION['username'] ?? 'system';
 // Sinkronisasi master dan pembelian kawat.
 kawat_sync_master_barang($koneksi, $user);
 kawat_sync_pembelian($koneksi, $user);
+km_sync_pr($koneksi);
+$kmData = km_data($koneksi);
+$_SESSION['csrf_km'] ??= bin2hex(random_bytes(32));
 
 /**
  * Konversi satuan input user menjadi KG.
@@ -70,6 +74,7 @@ function isKawatSusulan(mysqli $db, int $idKawat): bool
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    if (!is_string($_POST['csrf_km'] ?? null) || !hash_equals($_SESSION['csrf_km'], $_POST['csrf_km'])) { http_response_code(403); exit('Permintaan tidak valid.'); }
     $tanggal   = $_POST['tanggal'] ?? date('Y-m-d');
     $idKawat   = (int)($_POST['id_kawat'] ?? 0);
     $jenis     = $_POST['jenis_mutasi'] ?? '';
@@ -140,6 +145,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         exit;
     }
 
+    try { [$idMesin, $idKondisi] = km_validate($koneksi, $_POST, $jenis === 'PEMAKAIAN'); }
+    catch (InvalidArgumentException $e) { $_SESSION['error']=$e->getMessage(); header('Location: tambah_riwayat.php'); exit; }
     $jenisDb = $map[$jenis]['jenis_db'];
     $kondisi = $map[$jenis]['kondisi'];
     $arah    = $map[$jenis]['arah'];
@@ -211,6 +218,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         (
             tanggal,
             id_kawat,
+            id_mesin, id_kondisi_mesin,
             jenis_mutasi,
             kondisi,
             arah,
@@ -225,15 +233,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         )
         VALUES
         (
-            ?, ?, ?, ?, ?, ?, ?, ?,
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
             'MANUAL', NULL, ?, ?, ?
         )
     ");
 
     $stmt->bind_param(
-        "sisssdidsss",
+        "siiisssdidsss",
         $tanggal,
         $idKawat,
+        $idMesin, $idKondisi,
         $jenisDb,
         $kondisi,
         $arah,
@@ -553,6 +562,7 @@ select option[data-susulan="1"] {
 
 
         <form method="post" id="formMutasi">
+            <input type="hidden" name="csrf_km" value="<?= h($_SESSION['csrf_km']) ?>">
 
             <div class="row g-3">
 
@@ -809,6 +819,7 @@ select option[data-susulan="1"] {
                 </div>
 
 
+                <div class="col-12"><?php km_fields($kmData); ?></div>
                 <!-- Qty -->
                 <div class="col-md-6">
 
@@ -1243,5 +1254,6 @@ updateConversion();
 
 </script>
 
+<?php km_script(); ?>
 </body>
 </html>

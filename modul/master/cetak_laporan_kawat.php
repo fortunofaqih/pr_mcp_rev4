@@ -3,6 +3,7 @@ session_start();
 require_once __DIR__ . '/../../config/koneksi.php';
 require_once __DIR__ . '/../../auth/check_session.php';
 require_once __DIR__ . '/kawat_helper.php';
+require_once __DIR__ . '/kawat_laporan_helper.php';
 
 if (($_SESSION['status'] ?? '') !== 'login') {
     header("location:../../login.php?pesan=belum_login");
@@ -10,26 +11,10 @@ if (($_SESSION['status'] ?? '') !== 'login') {
 }
 
 $user = $_SESSION['username'] ?? 'system';
-$simpanKeterangan = ($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST';
-$csrfCatatan = $_SESSION['csrf_laporan_kawat_keterangan'] ?? '';
-
-if ($simpanKeterangan && (
-    ($_POST['aksi'] ?? '') !== 'simpan_keterangan' ||
-    $csrfCatatan === '' ||
-    !is_string($_POST['csrf'] ?? null) ||
-    !hash_equals($csrfCatatan, $_POST['csrf'])
-)) {
-    http_response_code(403);
-    exit('Permintaan tidak valid. Muat ulang laporan dan coba lagi.');
-}
-
-if ($csrfCatatan === '') {
-    $csrfCatatan = bin2hex(random_bytes(32));
-    $_SESSION['csrf_laporan_kawat_keterangan'] = $csrfCatatan;
-}
-
 kawat_sync_master_barang($koneksi, $user);
 kawat_sync_pembelian($koneksi, $user);
+kl_init($koneksi);
+$klData = km_data($koneksi);
 
 /* =========================================================
    FILTER — MODE BULAN atau MODE RENTANG TANGGAL
@@ -118,11 +103,13 @@ if ($idKawatFilter > 0) {
 $sqlRekap = "
     SELECT
         k.ukuran,
+        GROUP_CONCAT(DISTINCT m.id_mesin ORDER BY m.id_mesin SEPARATOR ', ') AS mesin_otomatis,
         COALESCE(SUM(CASE WHEN t.jenis_mutasi = 'PEMBELIAN' THEN t.qty_kg ELSE 0 END), 0) AS total_beli,
         COALESCE(SUM(CASE WHEN t.jenis_mutasi = 'RETURN_BEKAS' THEN t.qty_kg ELSE 0 END), 0) AS total_bekas,
         COALESCE(SUM(CASE WHEN t.jenis_mutasi = 'ROMBENG' THEN t.qty_kg ELSE 0 END), 0) AS total_rombeng
     FROM transaksi_kawat t
     JOIN master_kawat k ON k.id_kawat = t.id_kawat
+    LEFT JOIN master_mesin m ON m.id = t.id_mesin
     WHERE t.status_transaksi = 'AKTIF'
       AND t.jenis_mutasi IN ('PEMBELIAN', 'RETURN_BEKAS', 'ROMBENG')
       AND ({$periodeSql})
@@ -156,18 +143,9 @@ while ($r = $resultRekap->fetch_assoc()) {
 }
 $stmtRekap->close();
 
-// Penyimpanan hanya untuk satu bulan kalender penuh.
-$periodeCatatan = null;
-if (!$pakaiRentang && $tahun >= 1000 && $tahun <= 9999) {
-    $periodeCatatan = sprintf('%04d-%02d-01', $tahun, $bulan);
-} elseif ($pakaiRentang) {
-    $awalBulan = DateTimeImmutable::createFromFormat('!Y-m-d', $startDate);
-    if ($awalBulan && $awalBulan->format('Y-m-d') === $startDate &&
-        (int)$awalBulan->format('Y') >= 1000 && $awalBulan->format('d') === '01' &&
-        $awalBulan->format('Y-m-t') === $endDate) {
-        $periodeCatatan = $startDate;
-    }
-}
+// Penyimpanan berdasarkan rentang tanggal; bulan penuh memakai tabel lama.
+$periodeCatatan = kl_period($pakaiRentang,$startDate,$endDate,$tahun,$bulan);
+$gdReport = kl_gd_report($koneksi, $periodeCatatan);
 
 function kunciUkuranCatatanKawat($ukuran)
 {
@@ -177,146 +155,38 @@ function kunciUkuranCatatanKawat($ukuran)
 }
 
 $catatanRekap = [];
-$ukuranCatatanValid = [];
-foreach ($rekap as $r) {
-    $ukuranCatatanValid[kunciUkuranCatatanKawat($r['ukuran'])] = true;
-}
-
+$mesinManual = [];
 $catatanBisaDisimpan = $periodeCatatan !== null;
-$pesanCatatan = '';
-$catatanGagal = false;
-$filterKembali = $pakaiRentang
-    ? ['start_date' => $startDate, 'end_date' => $endDate]
-    : ['bulan' => $bulan, 'tahun' => $tahun];
-if ($idKawatFilter > 0) {
-    $filterKembali['id_kawat'] = $idKawatFilter;
-}
-$urlKembali = '?' . http_build_query($filterKembali);
-if (!$simpanKeterangan && isset($_SESSION['flash_catatan_kawat'][$urlKembali])) {
-    $pesanCatatan = $_SESSION['flash_catatan_kawat'][$urlKembali];
-    unset($_SESSION['flash_catatan_kawat'][$urlKembali]);
-}
-
+$filterKembali = $pakaiRentang ? ['start_date'=>$startDate,'end_date'=>$endDate] : ['bulan'=>$bulan,'tahun'=>$tahun];
+if ($idKawatFilter > 0) $filterKembali['id_kawat']=$idKawatFilter;
+$urlKembali='?'.http_build_query($filterKembali);
+$pesanCatatan=''; $catatanGagal=false;
 if ($catatanBisaDisimpan) {
     try {
-        $stmtCatatan = $koneksi->prepare(
-            'SELECT ukuran_mm, keterangan FROM laporan_kawat_keterangan WHERE periode = ?'
-        );
-        if (!$stmtCatatan || !$stmtCatatan->bind_param('s', $periodeCatatan) || !$stmtCatatan->execute()) {
-            throw new RuntimeException('Query catatan tidak dapat dijalankan.');
-        }
-        $hasilCatatan = $stmtCatatan->get_result();
-        if (!$hasilCatatan) {
-            throw new RuntimeException('Hasil catatan tidak tersedia.');
-        }
+        $hasilCatatan = kl_read_notes($koneksi,$periodeCatatan);
         while ($catatan = $hasilCatatan->fetch_assoc()) {
             $catatanRekap[kunciUkuranCatatanKawat($catatan['ukuran_mm'])] = $catatan['keterangan'];
+            $mesinManual[kunciUkuranCatatanKawat($catatan['ukuran_mm'])] = (string)($catatan['mesin_manual'] ?? '');
         }
-        $stmtCatatan->close();
+
     } catch (Exception $e) {
         error_log('Laporan kawat, baca keterangan: ' . $e->getMessage());
         $catatanBisaDisimpan = false;
         $catatanGagal = true;
-        $pesanCatatan = 'Catatan belum bisa dimuat. Periksa apakah tabel laporan_kawat_keterangan sudah dibuat.';
+        $pesanCatatan = 'Catatan belum bisa dimuat. Periksa tabel laporan_kawat_keterangan dan laporan_kawat_catatan_rentang.';
     }
 }
 
-if ($simpanKeterangan) {
-    $masukan = $_POST['keterangan'] ?? [];
-    $perubahan = [];
-    if (!$catatanBisaDisimpan || ($_POST['periode_catatan'] ?? '') !== $periodeCatatan || !is_array($masukan)) {
-        $catatanGagal = true;
-        $pesanCatatan = 'Keterangan tidak disimpan. Muat ulang laporan dan pastikan periodenya satu bulan kalender penuh.';
-    } else {
-        foreach ($masukan as $ukuran => $isi) {
-            if (!isset($ukuranCatatanValid[$ukuran]) || !is_string($isi)) {
-                $catatanGagal = true;
-                $pesanCatatan = 'Data ukuran berubah atau tidak valid. Muat ulang laporan sebelum menyimpan.';
-                break;
-            }
-            $isi = trim(str_replace(["\r\n", "\r"], "\n", $isi));
-            if (preg_match('/\A.{0,1000}\z/us', $isi) !== 1) {
-                $catatanGagal = true;
-                $pesanCatatan = 'Keterangan harus berupa teks maksimal 1.000 karakter per ukuran.';
-                break;
-            }
-            if ($isi !== ($catatanRekap[$ukuran] ?? '')) {
-                $perubahan[$ukuran] = $isi;
-            }
-        }
-
-        if (!$catatanGagal) {
-            $dalamTransaksi = false;
-            try {
-                if ($perubahan) {
-                    if (!$koneksi->begin_transaction()) {
-                        throw new RuntimeException('Transaksi catatan tidak dapat dimulai.');
-                    }
-                    $dalamTransaksi = true;
-                    $stmtSimpan = $koneksi->prepare(
-                        'INSERT INTO laporan_kawat_keterangan (periode, ukuran_mm, keterangan, updated_by)
-                         VALUES (?, ?, ?, ?)
-                         ON DUPLICATE KEY UPDATE keterangan = ?, updated_by = ?'
-                    );
-                    $stmtHapus = $koneksi->prepare(
-                        'DELETE FROM laporan_kawat_keterangan WHERE periode = ? AND ukuran_mm = ?'
-                    );
-                    if (!$stmtSimpan || !$stmtHapus) {
-                        throw new RuntimeException('Query simpan/hapus catatan tidak siap.');
-                    }
-                    foreach ($perubahan as $ukuran => $isi) {
-                        $ukuran = (string)$ukuran;
-                        if ($isi === '') {
-                            $berhasil = $stmtHapus->bind_param('ss', $periodeCatatan, $ukuran) && $stmtHapus->execute();
-                        } else {
-                            $berhasil = $stmtSimpan->bind_param(
-                                'ssssss', $periodeCatatan, $ukuran, $isi, $user, $isi, $user
-                            ) && $stmtSimpan->execute();
-                        }
-                        if (!$berhasil) {
-                            throw new RuntimeException('Perubahan catatan gagal dijalankan.');
-                        }
-                    }
-                    $stmtSimpan->close();
-                    $stmtHapus->close();
-                    if (!$koneksi->commit()) {
-                        throw new RuntimeException('Transaksi catatan gagal disimpan.');
-                    }
-                    $dalamTransaksi = false;
-                }
-                $_SESSION['flash_catatan_kawat'] = [
-                    $urlKembali => $perubahan ? 'Keterangan berhasil disimpan.' : 'Tidak ada perubahan keterangan.',
-                ];
-                header('Location: ' . $urlKembali, true, 303);
-                exit;
-            } catch (Exception $e) {
-                if ($dalamTransaksi) {
-                    $koneksi->rollback();
-                }
-                error_log('Laporan kawat, simpan keterangan: ' . $e->getMessage());
-                $catatanGagal = true;
-                $pesanCatatan = 'Keterangan gagal disimpan. Isian masih tersedia, silakan coba lagi.';
-            }
-        }
-    }
-    // Pertahankan draf ketika validasi atau penyimpanan gagal.
-    if (is_array($masukan)) {
-        foreach ($masukan as $ukuran => $isi) {
-            if (isset($ukuranCatatanValid[$ukuran]) && is_string($isi)) {
-                $catatanRekap[$ukuran] = $isi;
-            }
-        }
-    }
-}
-
+$klAllowed=[]; $klNeeds=[]; $klNeedsStatus=[]; $klPending=0;
 if ($rekap) {
     $sqlDetail = "
         SELECT
-            k.ukuran, t.tanggal, t.jenis_mutasi, t.kondisi, t.arah,
+            k.ukuran, t.id_transaksi, t.id_mesin, t.id_kondisi_mesin, t.rencana_pembelian, t.alasan_tidak_beli, t.status_bekas, m.id_mesin AS kode_mesin, t.tanggal, t.jenis_mutasi, t.kondisi, t.arah,
             t.qty_kg, t.keterangan, s.nama_satuan
         FROM transaksi_kawat t
         JOIN master_kawat k ON k.id_kawat = t.id_kawat
         LEFT JOIN master_satuan s ON s.id_satuan = t.id_satuan_asal
+        LEFT JOIN master_mesin m ON m.id=t.id_mesin
         WHERE t.status_transaksi = 'AKTIF'
           AND t.jenis_mutasi IN ('PEMBELIAN', 'RETURN_BEKAS')
           AND ({$periodeSql})
@@ -337,6 +207,12 @@ if ($rekap) {
             continue;
         }
         $grup = $kelompokPerUkuran[$key];
+        $klAllowed[$r['id_transaksi']]=true;
+        if ($grup==='hanya_beli' && $r['jenis_mutasi']==='PEMBELIAN') $klNeedsStatus[$r['id_transaksi']]=true;
+        if ($grup==='hanya_bekas' && $r['jenis_mutasi']==='RETURN_BEKAS') {
+            $klNeeds[$r['id_transaksi']]=true;
+            if (!in_array($r['rencana_pembelian'],['YA','TIDAK'],true) || ($r['rencana_pembelian']==='TIDAK' && trim((string)$r['alasan_tidak_beli'])==='')) $klPending++;
+        }
         if ($grup === 'berpasangan') {
             $rekap[$key]['mutasi'][] = $r;
         } elseif (
@@ -348,6 +224,8 @@ if ($rekap) {
     }
     $stmtDetail->close();
 }
+
+kl_handle($koneksi,$user,$rekap,$catatanBisaDisimpan?$periodeCatatan:null,$urlKembali,$klAllowed,$klNeeds,$klNeedsStatus);
 
 function h($v)
 {
@@ -396,8 +274,9 @@ function keteranganCetakKawat(array $row)
     return '';
 }
 
-function tabelMutasiKawat(array $baris)
+function tabelMutasiKawat(array $baris, string $group='')
 {
+    global $klData, $gdReport;
     ?>
     <table class="table-data">
         <colgroup>
@@ -405,7 +284,8 @@ function tabelMutasiKawat(array $baris)
             <col style="width:12%;">
             <col style="width:14%;">
             <col style="width:9%;">
-            <col style="width:51%;">
+            <col style="width:23%;">
+            <col style="width:28%;">
         </colgroup>
         <thead>
             <tr>
@@ -413,6 +293,7 @@ function tabelMutasiKawat(array $baris)
                 <th>Kondisi</th>
                 <th>Masuk (KG)</th>
                 <th>Satuan</th>
+                <th>Mesin</th>
                 <th>Keterangan</th>
             </tr>
         </thead>
@@ -425,11 +306,12 @@ function tabelMutasiKawat(array $baris)
                     <td class="text-center"><?= h($r['kondisi']) ?></td>
                     <td class="text-right in"><?= $r['arah'] === 'IN' ? h(formatKg($r['qty_kg'])) : '-' ?></td>
                     <td class="text-center"><?= h($r['nama_satuan'] ?: 'KG') ?></td>
-                    <td><?= $catatan !== '' ? nl2br(h($catatan)) : '-' ?></td>
+                    <td><?php kl_detail_fields($r,$klData,false); ?></td>
+                    <td><?php kl_gd_detail($gdReport,$r); ?><?= $catatan !== '' ? nl2br(h($catatan)) : '-' ?><?php if ($group !== ''): ?><div style="margin-top:5px"><?php kl_exception_fields($r,$group); ?></div><?php endif; ?></td>
                 </tr>
             <?php endforeach; ?>
             <?php if (!$baris): ?>
-                <tr class="empty-row"><td colspan="5" class="text-center">Tidak ada transaksi untuk periode dan ukuran yang dipilih.</td></tr>
+                <tr class="empty-row"><td colspan="6" class="text-center">Tidak ada transaksi untuk periode dan ukuran yang dipilih.</td></tr>
             <?php endif; ?>
         </tbody>
     </table>
@@ -667,8 +549,10 @@ body {
 </head>
 <body>
 <div class="action-bar">
-    <button type="button" onclick="window.print()">🖨️ Cetak / Simpan PDF (Portrait)</button>
+    <button type="button" onclick="window.print()" <?= $klPending ? 'disabled title="Lengkapi rencana beli"' : '' ?>>🖨️ Cetak / Simpan PDF (Portrait)</button>
 </div>
+<?php kl_flash(); ?>
+<?php if ($klPending): ?><p style="color:#b00000">LAPORAN BELUM LENGKAP — Ada <?= $klPending ?> transaksi bekas yang wajib dilengkapi rencana beli sebelum mencetak.</p><?php endif; ?>
 <div class="title">LAPORAN MUTASI STOK KAWAT MCP</div>
 <div class="sub">Periode <?= h($periodeLabel) ?></div>
 <div class="sub"><?= h($ukuranFilterText) ?></div>
@@ -677,31 +561,26 @@ body {
 <h2 class="section-title">REKAP PER UKURAN (PERIODE FILTER)</h2>
 <div class="sub-note text-left screen-only">
     <?php if ($catatanBisaDisimpan): ?>
-        Klik Simpan Keterangan untuk membuka kembali catatan ukuran ini pada bulan yang sama.
+        Isi mesin tambahan dan keterangan, lalu klik Simpan Semua Keterangan &amp; Mesin. Catatan dapat dibuka kembali pada rentang tanggal yang sama.
     <?php elseif ($periodeCatatan === null): ?>
-        Rentang ini bukan satu bulan kalender penuh. Keterangan hanya berlaku untuk cetakan ini.
+        Periode tidak valid. Penyimpanan catatan tidak tersedia.
     <?php else: ?>
-        Penyimpanan keterangan tidak tersedia. Keterangan hanya berlaku untuk cetakan ini.
+        Penyimpanan keterangan tidak tersedia. Periksa tabel catatan.
     <?php endif; ?>
 </div>
 <?php if ($pesanCatatan !== ''): ?>
     <p class="screen-only catatan-status" role="<?= $catatanGagal ? 'alert' : 'status' ?>"><?= h($pesanCatatan) ?></p>
 <?php endif; ?>
-<form method="post" action="<?= h($urlKembali) ?>" id="form-keterangan-kawat">
-    <?php if ($catatanBisaDisimpan): ?>
-        <input type="hidden" name="aksi" value="simpan_keterangan">
-        <input type="hidden" name="csrf" value="<?= h($csrfCatatan) ?>">
-        <input type="hidden" name="periode_catatan" value="<?= h($periodeCatatan) ?>">
-    <?php endif; ?>
 <table class="table-data">
     <colgroup>
-        <col style="width:5%;">
-        <col style="width:12%;">
-        <col style="width:13%;">
-        <col style="width:14%;">
-        <col style="width:13%;">
-        <col style="width:12%;">
-        <col style="width:31%;">
+        <col style="width:4%;">
+        <col style="width:10%;">
+        <col style="width:11%;">
+        <col style="width:11%;">
+        <col style="width:11%;">
+        <col style="width:11%;">
+        <col style="width:19%;">
+        <col style="width:23%;">
     </colgroup>
     <thead>
         <tr>
@@ -711,12 +590,13 @@ body {
             <th>Total Bekas (KG)</th>
             <th>Rombeng (KG)</th>
             <th>Selisih (KG)</th>
+            <th>Mesin</th>
             <th>Keterangan</th>
         </tr>
     </thead>
     <tbody>
         <?php if (!$rekap): ?>
-            <tr class="empty-row"><td colspan="7" class="text-center">Tidak ada total pembelian atau pengembalian bekas pada periode ini.</td></tr>
+            <tr class="empty-row"><td colspan="8" class="text-center">Tidak ada total pembelian atau pengembalian bekas pada periode ini.</td></tr>
         <?php endif; ?>
         <?php $no = 0; foreach ($rekap as $r): ?>
             <tr>
@@ -726,24 +606,16 @@ body {
                 <td class="text-right"><?= h(formatKg($r['total_bekas'])) ?></td>
                 <td class="text-right"><?= h(formatKg($r['total_rombeng'])) ?></td>
                 <td class="text-right bold"><?= h(formatKg($r['selisih'])) ?></td>
-                <td>
-                    <?php $kodeUkuran = kunciUkuranCatatanKawat($r['ukuran']); ?>
-                    <?php $isiCatatan = $catatanRekap[$kodeUkuran] ?? ''; ?>
-                    <textarea class="note-input" rows="1" maxlength="1000"
-                        <?php if ($catatanBisaDisimpan): ?>name="keterangan[<?= h($kodeUkuran) ?>]"<?php endif; ?>
-                        aria-label="Alasan selisih untuk ukuran <?= h(formatUkuran($r['ukuran'])) ?>"><?= h($isiCatatan) ?></textarea>
-                    <div class="note-print"><?= h($isiCatatan) ?></div>
-                </td>
+                <?php $kodeUkuran = kunciUkuranCatatanKawat($r['ukuran']);
+                $isiCatatan = $catatanRekap[$kodeUkuran] ?? '';
+                if (trim($isiCatatan)==='' && abs($r['selisih'])>0.000001) $isiCatatan='Alasan selisih: '; ?>
+                <td><?php kl_rekap_fields($r,$catatanBisaDisimpan?$periodeCatatan:null,$mesinManual[$kodeUkuran]??''); ?></td>
+                <td><?php kl_gd_rekap($gdReport,$r['ukuran']); kl_note_fields($r,$catatanBisaDisimpan?$periodeCatatan:null,$isiCatatan); ?></td>
             </tr>
         <?php endforeach; ?>
     </tbody>
 </table>
-<?php if ($catatanBisaDisimpan && $rekap): ?>
-    <div class="screen-only catatan-aksi">
-        <button type="submit" class="catatan-simpan">Simpan Keterangan</button>
-    </div>
-<?php endif; ?>
-</form>
+<?php if ($rekap && $catatanBisaDisimpan) kl_bulk_form($periodeCatatan); ?>
 
 <section class="block-detail">
     <h2 class="section-title">DETAIL MUTASI PER UKURAN</h2>
@@ -767,12 +639,12 @@ foreach ($judulPengecualian as $grup => $judul):
     <section class="block-detail">
         <h2 class="section-title"><?= h($judul) ?></h2>
         <?php if (!$mutasiPengecualian[$grup]): ?>
-            <?php tabelMutasiKawat([]); ?>
+            <?php tabelMutasiKawat([], $grup); ?>
         <?php else: ?>
             <?php foreach ($rekap as $key => $ringkasan): ?>
                 <?php if (!isset($mutasiPengecualian[$grup][$key])) continue; ?>
                 <h3 class="size-title">UKURAN <?= h(formatUkuran($ringkasan['ukuran'])) ?></h3>
-                <?php tabelMutasiKawat($mutasiPengecualian[$grup][$key]); ?>
+                <?php tabelMutasiKawat($mutasiPengecualian[$grup][$key], $grup); ?>
             <?php endforeach; ?>
         <?php endif; ?>
     </section>
@@ -787,17 +659,10 @@ document.querySelectorAll('.note-input').forEach(function (input) {
         sinkronCatatanCetak(input);
     });
 });
-document.getElementById('form-keterangan-kawat').addEventListener('formdata', function (event) {
-    // Kirim hanya sel yang diubah agar catatan pengguna lain tidak tertimpa.
-    this.querySelectorAll('.note-input[name]').forEach(function (input) {
-        if (input.value === input.defaultValue) {
-            event.formData.delete(input.name);
-        }
-    });
-});
 window.addEventListener('beforeprint', function () {
     document.querySelectorAll('.note-input').forEach(sinkronCatatanCetak);
 });
 </script>
+<?php kl_assets(); ?>
 </body>
 </html>

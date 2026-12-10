@@ -93,6 +93,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             exit;
         }
 
+        // Untuk mesin/kendaraan, nama diambil dari master di server,
+        // bukan dari teks yang dikirim browser.
+        if ($tujuanTipe === 'MESIN' || $tujuanTipe === 'KENDARAAN') {
+            $idTujuan = filter_var($_POST['tujuan_id'] ?? '', FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            $tujuanNama = '';
+            if ($idTujuan !== false) {
+                $sqlTujuan = $tujuanTipe === 'MESIN'
+                    ? "SELECT CONCAT(id_mesin, ' - ', name) AS tujuan FROM master_mesin WHERE id = ? AND active = 1"
+                    : "SELECT plat_nomor AS tujuan FROM master_mobil WHERE id_mobil = ? AND status_aktif = 'AKTIF'";
+                $stmtTujuan = $koneksi->prepare($sqlTujuan);
+                $stmtTujuan->bind_param('i', $idTujuan);
+                $stmtTujuan->execute();
+                $stmtTujuan->bind_result($namaMaster);
+                if ($stmtTujuan->fetch()) {
+                    $tujuanNama = trim($namaMaster);
+                }
+                $stmtTujuan->close();
+            }
+            if ($tujuanNama === '') {
+                $_SESSION['error'] = 'Pilih mesin atau kendaraan aktif yang valid dari master.';
+                header("Location: tambah_riwayat_oli.php");
+                exit;
+            }
+        }
+
         if ($tujuanNama === '') {
             $_SESSION['error'] =
                 'Nama mesin / kendaraan / tujuan wajib diisi.';
@@ -207,6 +232,10 @@ $oli = $koneksi->query("
     ORDER BY
         o.nama_oli
 ");
+
+// Daftar tujuan aktif, tanpa mengubah data master.
+$mesinList = $koneksi->query("SELECT id, id_mesin, name FROM master_mesin WHERE active = 1 ORDER BY id_mesin, name");
+$mobilList = $koneksi->query("SELECT id_mobil, plat_nomor, jenis_kendaraan, merk_tipe FROM master_mobil WHERE status_aktif = 'AKTIF' ORDER BY plat_nomor");
 
 function h($v)
 {
@@ -498,18 +527,28 @@ body {
 
 
                             <div class="col-md-7">
-
-                                <label class="form-label fw-bold">
-                                    Nama Mesin / Kendaraan / Tujuan
-                                </label>
-
-                                <input
-                                    name="tujuan_nama"
-                                    id="tujuanNama"
-                                    class="form-control"
-                                    placeholder="Contoh: Mesin Blowing 01 / L300 B 1234 XX"
-                                >
-
+                                <div id="mesinSection" style="display:none;">
+                                    <label class="form-label fw-bold" for="tujuanMesin">Pilih Mesin Pabrik</label>
+                                    <select name="tujuan_id" id="tujuanMesin" class="form-select" disabled>
+                                        <option value="">-- Pilih Mesin --</option>
+                                        <?php while ($m = $mesinList->fetch_assoc()): ?>
+                                            <option value="<?= (int)$m['id'] ?>"><?= h($m['id_mesin'] . ' - ' . $m['name']) ?></option>
+                                        <?php endwhile; ?>
+                                    </select>
+                                </div>
+                                <div id="mobilSection" style="display:none;">
+                                    <label class="form-label fw-bold" for="tujuanMobil">Pilih Kendaraan</label>
+                                    <select name="tujuan_id" id="tujuanMobil" class="form-select" disabled>
+                                        <option value="">-- Pilih Kendaraan --</option>
+                                        <?php while ($m = $mobilList->fetch_assoc()): ?>
+                                            <option value="<?= (int)$m['id_mobil'] ?>"><?= h(implode(' - ', array_filter([$m['plat_nomor'], $m['jenis_kendaraan'], $m['merk_tipe']]))) ?></option>
+                                        <?php endwhile; ?>
+                                    </select>
+                                </div>
+                                <div id="manualSection" style="display:none;">
+                                    <label class="form-label fw-bold" for="tujuanNama">Nama Tujuan Lainnya</label>
+                                    <input name="tujuan_nama" id="tujuanNama" class="form-control" placeholder="Masukkan tujuan pemakaian" disabled>
+                                </div>
                             </div>
 
                         </div>
@@ -618,7 +657,21 @@ function refreshJenis() {
         : 'none';
 
     tujuanTipe.required = pemakaian;
-    tujuanNama.required = pemakaian;
+    tujuanTipe.disabled = !pemakaian;
+    const jenisTujuan = pemakaian ? tujuanTipe.value : '';
+    const fields = [
+        ['MESIN', 'mesinSection', 'tujuanMesin'],
+        ['KENDARAAN', 'mobilSection', 'tujuanMobil'],
+        ['LAINNYA', 'manualSection', 'tujuanNama']
+    ];
+    fields.forEach(([type, section, field]) => {
+        const active = jenisTujuan === type;
+        const input = document.getElementById(field);
+        document.getElementById(section).style.display = active ? 'block' : 'none';
+        input.disabled = !active;
+        input.required = active;
+        if (!active) input.value = '';
+    });
 }
 
 idOli.addEventListener(
@@ -630,6 +683,10 @@ jenisMutasi.addEventListener(
     'change',
     refreshJenis
 );
+
+tujuanTipe.addEventListener('change', refreshJenis);
+refreshJenis();
+refreshSaldo();
 
 </script>
 

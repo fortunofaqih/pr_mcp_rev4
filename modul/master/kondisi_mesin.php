@@ -7,6 +7,8 @@ if ($_SESSION['status'] != "login") {
     header("location:../../login.php?pesan=belum_login");
     exit;
 }
+require_once __DIR__ . "/gd_mesin_helper.php";
+gd_init();
 ?>
 <!DOCTYPE html>
 <html lang="id">
@@ -151,7 +153,7 @@ if ($_SESSION['status'] != "login") {
                     <tbody>
                         <?php
                         $query = mysqli_query($koneksi, "
-                            SELECT km.*, mm.id_mesin, mm.name 
+                            SELECT km.*, mm.id_mesin, mm.name, (SELECT GROUP_CONCAT(k.ukuran ORDER BY k.ukuran SEPARATOR ', ') FROM kondisi_mesin_kawat g JOIN master_kawat k ON k.id_kawat=g.id_kawat WHERE g.id_kondisi_mesin=km.id_kondisi_mesin) AS ukuran_kawat 
                             FROM kondisi_mesin km
                             JOIN master_mesin mm ON km.id_mesin = mm.id
                             INNER JOIN (
@@ -212,7 +214,7 @@ if ($_SESSION['status'] != "login") {
                             <td class="fw-bold text-primary"><?= htmlspecialchars($d['id_mesin']) ?></td>
                             <td class="fw-bold"><?= htmlspecialchars($d['name']) ?></td>
                             <td><?= $badge_kondisi ?></td>
-                            <td><?= htmlspecialchars($d['keterangan_service_mesin'] ?? '-') ?></td>
+                            <td><?= htmlspecialchars($d['keterangan_service_mesin'] ?? '-') ?><?php if (!empty($d['ukuran_kawat'])): ?><div class="small text-muted">Gulung Dinamo — Kawat: <?= htmlspecialchars($d['ukuran_kawat']) ?> mm</div><?php endif; ?></td>
                             <td><?= date('d-M-Y', strtotime($d['start_date'])) ?></td>
                             <td><?= $d['end_date'] ? date('d-M-Y', strtotime($d['end_date'])) : '-' ?></td>
                             <td><span class="badge <?= $status_class ?>"><?= $status_text ?></span></td>
@@ -255,6 +257,7 @@ if ($_SESSION['status'] != "login") {
                 <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
             </div>
             <form id="formEditKondisi">
+<?= gd_token() ?>
                 <input type="hidden" id="id_edit_kondisi" name="id_edit_kondisi" value="0">
                 <div class="modal-body">
                     <div class="mb-3">
@@ -278,6 +281,7 @@ if ($_SESSION['status'] != "login") {
                             <option value="GULUNG DINAMO">GULUNG DINAMO</option>
                         </select>
                     </div>
+                    <?php gd_size_field($koneksi); ?>
                     <div class="mb-3">
                         <label class="form-label fw-bold">Keterangan Service</label>
                         <textarea class="form-control" id="keterangan_service_mesin" name="keterangan_service_mesin" rows="3"></textarea>
@@ -312,6 +316,7 @@ if ($_SESSION['status'] != "login") {
                 <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
             </div>
             <form id="formSelesaiKondisi">
+<?= gd_token() ?>
                 <input type="hidden" id="id_kondisi_selesai" name="id_kondisi_selesai" value="0">
                 <div class="modal-body">
                     <div class="alert alert-info">
@@ -458,7 +463,7 @@ function editKondisi(id) {
     $.ajax({
         url: 'ajax_get_kondisi_mesin.php',
         type: 'POST',
-        data: { id: id },
+        data: { id: id, csrf_gd: <?= json_encode($_SESSION['csrf_gd']) ?> },
         dataType: 'json',
         timeout: 10000,
         success: function(response) {
@@ -467,6 +472,7 @@ function editKondisi(id) {
                 document.getElementById('id_edit_kondisi').value = data.id_kondisi_mesin;
                 document.getElementById('edit_nama_mesin_display').value = data.id_mesin;
                 document.getElementById('kondisi_mesin').value = data.kondisi_mesin;
+                 gdRefresh(Boolean(data.gd_history), data.id_kawat_list || []);
                 document.getElementById('keterangan_service_mesin').value = data.keterangan_service_mesin || '';
                 document.getElementById('start_date_kondisi').value = data.start_date;
                 if (document.getElementById('end_date_kondisi')) {
@@ -590,7 +596,7 @@ function hapusKondisi(id, name) {
     $.ajax({
         url: 'ajax_hapus_kondisi_mesin.php',
         type: 'POST',
-        data: { id: id },
+        data: { id: id, csrf_gd: <?= json_encode($_SESSION['csrf_gd']) ?> },
         dataType: 'json',
         success: function(response) {
             alert(response.message);
@@ -600,5 +606,6 @@ function hapusKondisi(id, name) {
     });
 }
 </script>
+<?php gd_size_script(); ?>
 </body>
 </html>

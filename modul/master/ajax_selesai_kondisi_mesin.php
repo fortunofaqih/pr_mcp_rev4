@@ -1,43 +1,8 @@
 <?php
 session_start();
-require_once __DIR__ . '/../../config/koneksi.php';
-require_once __DIR__ . '/../../auth/check_session.php';
-
-if ($_SESSION['status'] != "login") {
-    echo json_encode(['status' => 'error', 'message' => 'Session expired']);
-    exit;
-}
-
-$id = (int)$_POST['id_kondisi_selesai'];
-$end_date = $_POST['end_date'];
-$kondisi_mesin = $_POST['kondisi_mesin'] ?? 'BAIK';
-$updated_by = $_SESSION['username'] ?? 'System';
-
-if ($id <= 0 || empty($end_date)) {
-    echo json_encode(['status' => 'error', 'message' => 'Data tidak lengkap']);
-    exit;
-}
-
-mysqli_begin_transaction($koneksi);
-
-try {
-    // Update end_date dan kondisi pada record yang sedang aktif
-    $query_update = "UPDATE kondisi_mesin 
-                     SET end_date = '$end_date', 
-                         kondisi_mesin = '$kondisi_mesin',
-                         updated_by = '$updated_by',
-                         updated_at = NOW()
-                     WHERE id_kondisi_mesin = $id";
-    
-    if (!mysqli_query($koneksi, $query_update)) {
-        throw new Exception('Gagal mengupdate kondisi: ' . mysqli_error($koneksi));
-    }
-    
-    mysqli_commit($koneksi);
-    echo json_encode(['status' => 'success', 'message' => 'Service berhasil diselesaikan']);
-    
-} catch (Exception $e) {
-    mysqli_rollback($koneksi);
-    echo json_encode(['status' => 'error', 'message' => $e->getMessage()]);
-}
-?>
+require_once __DIR__.'/../../config/koneksi.php';
+require_once __DIR__.'/../../auth/check_session.php';
+require_once __DIR__.'/gd_mesin_helper.php';
+gd_auth();
+$id=(int)($_POST['id_kondisi_selesai']??0);$end=$_POST['end_date']??'';$k=$_POST['kondisi_mesin']??'BAIK';$user=$_SESSION['username']??'System';if($id<=0||!gd_date($end)||!gd_condition($k))gd_reply('error','Data tidak lengkap atau tidak valid.');
+try{$koneksi->begin_transaction();$old=gd_row($koneksi,'SELECT * FROM kondisi_mesin WHERE id_kondisi_mesin=? FOR UPDATE','i',$id);if(!$old||$old['end_date']!==null)throw new DomainException('Service tidak ditemukan atau sudah selesai.');if($end<$old['start_date'])throw new DomainException('Tanggal selesai tidak boleh sebelum tanggal mulai.');if($old['kondisi_mesin']==='GULUNG DINAMO'&&!gd_sizes($koneksi,$id))throw new DomainException('Ukuran kawat belum diisi. Edit kondisi dahulu, lalu selesaikan service.');gd_exec($koneksi,'UPDATE kondisi_mesin SET end_date=?,kondisi_mesin=?,updated_by=?,updated_at=NOW() WHERE id_kondisi_mesin=?','sssi',$end,$k,$user,$id)->close();$koneksi->commit();gd_reply('success','Service berhasil diselesaikan');}catch(Throwable $e){gd_error($koneksi,$e);}

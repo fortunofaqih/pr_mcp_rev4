@@ -3,6 +3,7 @@ session_start();
 require_once __DIR__ . '/../../config/koneksi.php';
 require_once __DIR__ . '/../../auth/check_session.php';
 require_once __DIR__ . '/kawat_helper.php';
+require_once __DIR__ . '/kawat_laporan_helper.php';
 
 if (($_SESSION['status'] ?? '') !== 'login') {
     header("location:../../login.php?pesan=belum_login");
@@ -12,6 +13,8 @@ if (($_SESSION['status'] ?? '') !== 'login') {
 $user = $_SESSION['username'] ?? 'system';
 kawat_sync_master_barang($koneksi, $user);
 kawat_sync_pembelian($koneksi, $user);
+kl_init($koneksi);
+$klData = km_data($koneksi);
 
 
 
@@ -104,11 +107,13 @@ if ($idKawatFilter > 0) {
 $sqlRekap = "
     SELECT
         k.ukuran,
+        GROUP_CONCAT(DISTINCT m.id_mesin ORDER BY m.id_mesin SEPARATOR ', ') AS mesin_otomatis,
         COALESCE(SUM(CASE WHEN t.jenis_mutasi = 'PEMBELIAN' THEN t.qty_kg ELSE 0 END), 0) AS total_beli,
         COALESCE(SUM(CASE WHEN t.jenis_mutasi = 'RETURN_BEKAS' THEN t.qty_kg ELSE 0 END), 0) AS total_bekas,
         COALESCE(SUM(CASE WHEN t.jenis_mutasi = 'ROMBENG' THEN t.qty_kg ELSE 0 END), 0) AS total_rombeng
     FROM transaksi_kawat t
     JOIN master_kawat k ON k.id_kawat = t.id_kawat
+    LEFT JOIN master_mesin m ON m.id = t.id_mesin
     WHERE t.status_transaksi = 'AKTIF'
       AND t.jenis_mutasi IN ('PEMBELIAN', 'RETURN_BEKAS', 'ROMBENG')
       AND ({$periodeSql})
@@ -141,34 +146,24 @@ function kunciUkuranCatatanKawat($ukuran)
     return strpos($nilai, '.') === false ? $nilai : rtrim(rtrim($nilai, '0'), '.');
 }
 
-// Periode catatan: hanya jika satu bulan kalender penuh
-$periodeCatatan = null;
-if (!$pakaiRentang && $tahun >= 1000 && $tahun <= 9999) {
-    $periodeCatatan = sprintf('%04d-%02d-01', $tahun, $bulan);
-} elseif ($pakaiRentang) {
-    $awalBulan = DateTimeImmutable::createFromFormat('!Y-m-d', $startDate);
-    if ($awalBulan && $awalBulan->format('Y-m-d') === $startDate &&
-        (int)$awalBulan->format('Y') >= 1000 && $awalBulan->format('d') === '01' &&
-        $awalBulan->format('Y-m-t') === $endDate) {
-        $periodeCatatan = $startDate;
-    }
-}
+// Periode catatan: rentang tanggal kanonik
+$periodeCatatan = kl_period($pakaiRentang,$startDate,$endDate,$tahun,$bulan);
+$gdReport = kl_gd_report($koneksi, $periodeCatatan);
 
+$catatanBisaDisimpan = $periodeCatatan !== null;
 $catatanRekap = [];
+$mesinManual = [];
 if ($periodeCatatan !== null) {
     try {
-        $stmtCatatan = $koneksi->prepare(
-            'SELECT ukuran_mm, keterangan FROM laporan_kawat_keterangan WHERE periode = ?'
-        );
-        $stmtCatatan->bind_param('s', $periodeCatatan);
-        $stmtCatatan->execute();
-        $hasilCatatan = $stmtCatatan->get_result();
+        $hasilCatatan = kl_read_notes($koneksi,$periodeCatatan);
         while ($catatan = $hasilCatatan->fetch_assoc()) {
             $catatanRekap[kunciUkuranCatatanKawat($catatan['ukuran_mm'])] = $catatan['keterangan'];
+            $mesinManual[kunciUkuranCatatanKawat($catatan['ukuran_mm'])] = (string)($catatan['mesin_manual'] ?? '');
         }
-        $stmtCatatan->close();
+
     } catch (Exception $e) {
         error_log('Master kawat list, baca keterangan: ' . $e->getMessage());
+        $catatanBisaDisimpan=false;
     }
 }
 /* =========================================================
@@ -179,10 +174,12 @@ if ($periodeCatatan !== null) {
 $sqlBekasAll = "
     SELECT
         k.ukuran,
+        GROUP_CONCAT(DISTINCT m.id_mesin ORDER BY m.id_mesin SEPARATOR ', ') AS mesin_otomatis,
         COALESCE(SUM(CASE WHEN t.jenis_mutasi = 'RETURN_BEKAS' THEN t.qty_kg ELSE 0 END), 0) AS total_masuk,
         COALESCE(SUM(CASE WHEN t.jenis_mutasi = 'ROMBENG' THEN t.qty_kg ELSE 0 END), 0) AS total_rombeng
     FROM transaksi_kawat t
     JOIN master_kawat k ON k.id_kawat = t.id_kawat
+    LEFT JOIN master_mesin m ON m.id = t.id_mesin
     WHERE t.status_transaksi = 'AKTIF'
       AND t.jenis_mutasi IN ('RETURN_BEKAS', 'ROMBENG')
     GROUP BY k.ukuran
@@ -196,6 +193,15 @@ while ($r = $resultBekasAll->fetch_assoc()) {
     $r['sisa'] = (float)$r['total_masuk'] - (float)$r['total_rombeng'];
     $bekasAll[(string)$r['ukuran']] = $r;
 }
+// Rincian sumber untuk koreksi mesin tanpa mengubah total stok bekas.
+$klAllowed=[]; $klAll=[];
+$klRows=$koneksi->query("SELECT t.id_transaksi,t.tanggal,t.jenis_mutasi,t.qty_kg,t.id_mesin,t.id_kondisi_mesin,k.ukuran,m.id_mesin AS kode_mesin FROM transaksi_kawat t JOIN master_kawat k ON k.id_kawat=t.id_kawat LEFT JOIN master_mesin m ON m.id=t.id_mesin WHERE t.status_transaksi='AKTIF' AND t.jenis_mutasi IN ('RETURN_BEKAS','ROMBENG') ORDER BY t.tanggal DESC,t.id_transaksi DESC");
+while ($tr=$klRows->fetch_assoc()) { $klAllowed[$tr['id_transaksi']]=true; $klAll[(string)$tr['ukuran']][]=$tr; }
+$filterKembali=$pakaiRentang?['start_date'=>$startDate,'end_date'=>$endDate]:['bulan'=>$bulan,'tahun'=>$tahun];
+if ($idKawatFilter>0) $filterKembali['id_kawat']=$idKawatFilter;
+$urlKembali='?'.http_build_query($filterKembali);
+kl_handle($koneksi,$user,$rekap,$catatanBisaDisimpan?$periodeCatatan:null,$urlKembali,$klAllowed,[]);
+
 /* =========================================================
    HELPER
    ========================================================= */
@@ -250,11 +256,13 @@ body{background:#f4f7fb}
 <div class="head d-flex justify-content-between align-items-center flex-wrap gap-2">
     <div>
         <h5 class="mb-1"><i class="fas fa-list-ul me-2"></i>Rekap Stok Kawat</h5>
-        <small class="opacity-75">Rekap per ukuran berdasarkan periode filter. Keterangan diambil dari catatan yang sudah tersimpan.</small>
+        <small class="opacity-75">Rekap per ukuran berdasarkan periode filter. Mesin dan keterangan dapat disimpan untuk setiap rentang tanggal.</small>
     </div>
     <a href="master_kawat.php" class="btn btn-light btn-sm"><i class="fas fa-arrow-left me-1"></i>Kembali</a>
 </div>
 <div class="bodyx">
+<?php kl_flash(); ?>
+<?php if ($periodeCatatan !== null && !$catatanBisaDisimpan): ?><div class="alert alert-danger">Catatan rekap gagal dimuat; penyimpanan catatan dinonaktifkan. Periksa tabel laporan_kawat_keterangan dan laporan_kawat_catatan_rentang.</div><?php endif; ?>
 
     <!-- ===================== FILTER ===================== -->
     <div class="filter-box">
@@ -339,20 +347,21 @@ body{background:#f4f7fb}
                     <th class="text-end">Total Bekas (KG)</th>
                     <th class="text-end">Rombeng (KG)</th>
                     <th class="text-end">Selisih (KG)</th>
+                    <th>Mesin</th>
                     <th>Keterangan</th>
                 </tr>
             </thead>
             <tbody>
                 <?php if (!$rekap): ?>
                     <tr>
-                        <td colspan="7" class="text-center text-muted fst-italic">
+                        <td colspan="8" class="text-center text-muted fst-italic">
                             Tidak ada total pembelian atau pengembalian bekas pada periode ini.
                         </td>
                     </tr>
                 <?php endif; ?>
                 <?php $no = 0; foreach ($rekap as $r): ?>
                     <?php $kodeUkuran = kunciUkuranCatatanKawat($r['ukuran']); ?>
-                    <?php $isiCatatan = $catatanRekap[$kodeUkuran] ?? ''; ?>
+                    <?php $isiCatatan = $catatanRekap[$kodeUkuran] ?? ''; if (trim($isiCatatan)==='' && abs($r['selisih'])>0.000001) $isiCatatan='Alasan selisih: '; ?>
                     <tr>
                         <td class="text-center"><?= ++$no ?></td>
                         <td><span class="badge bg-danger"><?= h(formatUkuran($r['ukuran'])) ?></span></td>
@@ -360,13 +369,8 @@ body{background:#f4f7fb}
                         <td class="text-end"><?= h(formatKg($r['total_bekas'])) ?></td>
                         <td class="text-end"><?= h(formatKg($r['total_rombeng'])) ?></td>
                         <td class="text-end total"><?= h(formatKg($r['selisih'])) ?></td>
-                        <td class="keterangan-cell">
-                            <?php if ($isiCatatan !== ''): ?>
-                                <?= nl2br(h($isiCatatan)) ?>
-                            <?php else: ?>
-                                <span class="text-muted fst-italic">-</span>
-                            <?php endif; ?>
-                        </td>
+                        <td><?php kl_rekap_fields($r,$catatanBisaDisimpan?$periodeCatatan:null,$mesinManual[$kodeUkuran]??''); ?></td>
+                        <td class="keterangan-cell"><?php kl_gd_rekap($gdReport,$r['ukuran']); kl_note_fields($r,$catatanBisaDisimpan?$periodeCatatan:null,$isiCatatan); ?></td>
                     </tr>
                 <?php endforeach; ?>
             </tbody>
@@ -378,11 +382,13 @@ body{background:#f4f7fb}
                     <td class="text-end"><?= h(formatKg($grandBekas)) ?></td>
                     <td class="text-end"><?= h(formatKg($grandRombeng)) ?></td>
                     <td class="text-end total"><?= h(formatKg($grandSelisih)) ?></td>
-                    <td class="text-muted fst-italic small">—</td>
+                    <td>—</td><td class="text-muted fst-italic small">—</td>
                 </tr>
             </tfoot>
             <?php endif; ?>
         </table>
+<?php if ($rekap && $catatanBisaDisimpan) kl_bulk_form($periodeCatatan); ?>
+
     </div>
         <!-- ===================== STOK KAWAT BEKAS SELURUH PERIODE ===================== -->
     <?php
@@ -411,12 +417,13 @@ body{background:#f4f7fb}
                     <th class="text-end">Total Bekas Masuk (KG)</th>
                     <th class="text-end">Sudah Rombeng (KG)</th>
                     <th class="text-end">Sisa Belum Rombeng (KG)</th>
+                    <th>Mesin (riwayat)</th>
                 </tr>
             </thead>
             <tbody>
                 <?php if (!$bekasAll): ?>
                     <tr>
-                        <td colspan="5" class="text-center text-muted fst-italic">
+                        <td colspan="6" class="text-center text-muted fst-italic">
                             Belum ada transaksi kawat bekas maupun rombeng.
                         </td>
                     </tr>
@@ -428,6 +435,13 @@ body{background:#f4f7fb}
                         <td class="text-end"><?= h(formatKg($b['total_masuk'])) ?></td>
                         <td class="text-end"><?= h(formatKg($b['total_rombeng'])) ?></td>
                         <td class="text-end fw-bold text-success"><?= h(formatKg($b['sisa'])) ?></td>
+                        <td><?= h(kl_machine_summary($b)) ?>
+                            <details><summary>Isi mesin per transaksi</summary>
+                            <?php foreach ($klAll[(string)$b['ukuran']]??[] as $tr): ?>
+                                <div class="border rounded p-2 my-1"><small><?= h($tr['tanggal'].' | '.$tr['jenis_mutasi'].' | '.formatKg($tr['qty_kg']).' KG') ?></small>
+                                <?php kl_detail_fields($tr,$klData,false); ?></div>
+                            <?php endforeach; ?></details>
+                        </td>
                     </tr>
                 <?php endforeach; ?>
             </tbody>
@@ -447,7 +461,7 @@ body{background:#f4f7fb}
     <hr>
     <?php if ($periodeCatatan === null): ?>
         <div class="alert alert-warning py-2 small mt-2">
-            Keterangan hanya tersimpan untuk periode satu bulan kalender penuh. Untuk rentang tanggal bebas, kolom keterangan tidak dapat ditampilkan.
+            Periode tidak valid. Penyimpanan catatan rekap tidak tersedia.
         </div>
     <?php endif; ?>
 
@@ -470,5 +484,6 @@ body{background:#f4f7fb}
     toggleMode();
 })();
 </script>
+<?php kl_assets(); ?>
 </body>
 </html>

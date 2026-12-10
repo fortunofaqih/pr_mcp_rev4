@@ -187,9 +187,35 @@ if (isset($_POST['update_transaksi'])) {
             $tujuanTipe,
             ['MESIN', 'KENDARAAN', 'LAINNYA'],
             true
-        ) || $tujuanNama === '') {
+        )) {
             $_SESSION['error'] =
                 'Tujuan pemakaian wajib diisi.';
+            header("Location: master_oli.php");
+            exit;
+        }
+        if (in_array($tujuanTipe, ['MESIN', 'KENDARAAN'], true)) {
+            $pilihan = $_POST['tujuan_id'] ?? '';
+            $tujuanNama = '';
+            if ($pilihan === 'historis' && $existing['jenis_mutasi'] === 'PEMAKAIAN'
+                && $existing['tujuan_tipe'] === $tujuanTipe) {
+                $tujuanNama = trim((string)$existing['tujuan_nama']);
+            } else {
+                $idTujuan = filter_var($pilihan, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+                if ($idTujuan !== false) {
+                    $sqlTujuan = $tujuanTipe === 'MESIN'
+                        ? "SELECT CONCAT(id_mesin, ' - ', name) FROM master_mesin WHERE id = ? AND active = 1"
+                        : "SELECT plat_nomor FROM master_mobil WHERE id_mobil = ? AND status_aktif = 'AKTIF'";
+                    $st = $koneksi->prepare($sqlTujuan);
+                    $st->bind_param('i', $idTujuan);
+                    $st->execute();
+                    $st->bind_result($namaMaster);
+                    if ($st->fetch()) $tujuanNama = trim((string)$namaMaster);
+                    $st->close();
+                }
+            }
+        }
+        if ($tujuanNama === '') {
+            $_SESSION['error'] = 'Pilih tujuan pemakaian yang valid.';
             header("Location: master_oli.php");
             exit;
         }
@@ -365,6 +391,14 @@ $resMaster = $koneksi->query("
     ORDER BY
         o.nama_oli
 ");
+
+// Master tujuan aktif, dimuat sekali untuk semua modal edit.
+$mesinOli = [];
+$q = $koneksi->query("SELECT id, id_mesin, name FROM master_mesin WHERE active = 1 ORDER BY id_mesin, name");
+while ($m = $q->fetch_assoc()) $mesinOli[] = ['id'=>(int)$m['id'], 'nama'=>$m['id_mesin'].' - '.$m['name'], 'label'=>$m['id_mesin'].' - '.$m['name']];
+$mobilOli = [];
+$q = $koneksi->query("SELECT id_mobil, plat_nomor, jenis_kendaraan, merk_tipe FROM master_mobil WHERE status_aktif = 'AKTIF' ORDER BY plat_nomor");
+while ($m = $q->fetch_assoc()) $mobilOli[] = ['id'=>(int)$m['id_mobil'], 'nama'=>$m['plat_nomor'], 'label'=>implode(' - ', array_filter([$m['plat_nomor'], $m['jenis_kendaraan'], $m['merk_tipe']]))];
 
 $totalStok = 0;
 
@@ -840,6 +874,7 @@ body {
 
                 <tbody>
 
+                <?php $oliEditModals = []; ?>
                 <?php if ($result->num_rows): ?>
 
                     <?php while ($r = $result->fetch_assoc()): ?>
@@ -951,7 +986,7 @@ body {
                         </tr>
 
 
-                        <?php if (!$isPembelian): ?>
+                        <?php if (!$isPembelian): ob_start(); ?>
 
                         <div
                             class="modal fade"
@@ -1094,54 +1129,20 @@ body {
                                                 </div>
 
 
-                                                <div class="col-md-6">
-
-                                                    <label class="fw-bold">
-                                                        Tujuan
-                                                    </label>
-
-                                                    <select
-                                                        name="tujuan_tipe"
-                                                        class="form-select"
-                                                    >
-
-                                                        <option value="">
-                                                            -
-                                                        </option>
-
-                                                        <?php foreach (['MESIN','KENDARAAN','LAINNYA'] as $t): ?>
-
-                                                            <option
-                                                                value="<?= $t ?>"
-                                                                <?= $r['tujuan_tipe'] === $t
-                                                                    ? 'selected'
-                                                                    : ''
-                                                                ?>
-                                                            >
-                                                                <?= $t ?>
-                                                            </option>
-
+                                                <div class="col-md-6 editTujuanWrap">
+                                                    <label class="fw-bold">Dipakai Untuk</label>
+                                                    <select name="tujuan_tipe" class="form-select editTujuanTipe">
+                                                        <option value="">-- Pilih --</option>
+                                                        <?php foreach (['MESIN'=>'Mesin Pabrik','KENDARAAN'=>'Kendaraan','LAINNYA'=>'Lainnya'] as $t=>$label): ?>
+                                                            <option value="<?= h($t) ?>" <?= $r['tujuan_tipe'] === $t ? 'selected' : '' ?>><?= h($label) ?></option>
                                                         <?php endforeach; ?>
-
                                                     </select>
-
                                                 </div>
-
-
-                                                <div class="col-md-6">
-
-                                                    <label class="fw-bold">
-                                                        Nama Tujuan
-                                                    </label>
-
-                                                    <input
-                                                        name="tujuan_nama"
-                                                        class="form-control"
-                                                        value="<?= h($r['tujuan_nama']) ?>"
-                                                    >
-
+                                                <div class="col-md-6 editTujuanWrap">
+                                                    <label class="fw-bold editTujuanLabel">Nama Tujuan</label>
+                                                    <select name="tujuan_id" class="form-select editTujuanMaster" data-tipe-lama="<?= h($r['tujuan_tipe']) ?>" data-nama-lama="<?= h($r['tujuan_nama']) ?>" disabled></select>
+                                                    <input name="tujuan_nama" class="form-control editTujuanManual" value="<?= $r['tujuan_tipe'] === 'LAINNYA' ? h($r['tujuan_nama']) : '' ?>" disabled hidden>
                                                 </div>
-
 
                                                 <div class="col-md-6">
 
@@ -1204,7 +1205,7 @@ body {
 
                         </div>
 
-                        <?php endif; ?>
+                        <?php $oliEditModals[] = ob_get_clean(); endif; ?>
 
                     <?php endwhile; ?>
 
@@ -1232,9 +1233,54 @@ body {
 </div>
 
 
+<?php echo implode("\n", $oliEditModals); ?>
+
 <script
     src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"
 ></script>
 
+<script>
+const oliTujuanMaster = <?= json_encode(['MESIN'=>$mesinOli,'KENDARAAN'=>$mobilOli], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_INVALID_UTF8_SUBSTITUTE) ?>;
+document.querySelectorAll('.modal form').forEach(form => {
+    const jenis = form.querySelector('.editJenis');
+    const tipe = form.querySelector('.editTujuanTipe');
+    const master = form.querySelector('.editTujuanMaster');
+    const manual = form.querySelector('.editTujuanManual');
+    const label = form.querySelector('.editTujuanLabel');
+    if (!jenis || !tipe || !master || !manual) return;
+    let previousType = null;
+    function refresh() {
+        const previousValue = master.value;
+        const pakai = jenis.value === 'PEMAKAIAN';
+        form.querySelectorAll('.editTujuanWrap').forEach(el => el.hidden = !pakai);
+        tipe.disabled = !pakai; tipe.required = pakai;
+        const dariMaster = pakai && ['MESIN','KENDARAAN'].includes(tipe.value);
+        const lainnya = pakai && tipe.value === 'LAINNYA';
+        master.style.display = dariMaster ? '' : 'none';
+        manual.style.display = lainnya ? '' : 'none';
+        master.hidden = !dariMaster; master.disabled = !dariMaster; master.required = dariMaster;
+        manual.hidden = !lainnya; manual.disabled = !lainnya; manual.required = lainnya;
+        label.textContent = tipe.value === 'MESIN' ? 'Pilih Mesin Pabrik' : tipe.value === 'KENDARAAN' ? 'Pilih Kendaraan' : 'Nama Tujuan';
+        master.replaceChildren(new Option('-- Pilih --', ''));
+        if (dariMaster) {
+            const data = oliTujuanMaster[tipe.value] || [];
+            const lama = master.dataset.tipeLama === tipe.value ? master.dataset.namaLama : '';
+            let cocok = false;
+            data.forEach(m => {
+                const selected = !!lama && m.nama === lama;
+                if (selected) cocok = true;
+                master.add(new Option(m.label, String(m.id), false, selected));
+            });
+            if (lama && !cocok) master.add(new Option(lama + ' (data historis)', 'historis', false, true));
+            if (previousType === tipe.value && Array.from(master.options).some(o => o.value === previousValue)) master.value = previousValue;
+        }
+        previousType = dariMaster ? tipe.value : null;
+    }
+    tipe.addEventListener('change', refresh);
+    jenis.addEventListener('change', refresh);
+    form.closest('.modal').addEventListener('show.bs.modal', refresh);
+    refresh();
+});
+</script>
 </body>
 </html>

@@ -23,6 +23,8 @@ $kondisi_terakhir = [];
 while ($row = mysqli_fetch_assoc($result_kondisi)) {
     $kondisi_terakhir[$row['id_mesin']] = $row;
 }
+require_once __DIR__ . "/gd_mesin_helper.php";
+gd_init();
 ?>
 <!DOCTYPE html>
 <html lang="id">
@@ -491,6 +493,7 @@ while ($row = mysqli_fetch_assoc($result_kondisi)) {
                 <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
             </div>
             <form id="formKondisi">
+<?= gd_token() ?>
                 <input type="hidden" id="id_edit_kondisi" name="id_edit_kondisi" value="0">
                 <div class="modal-body">
                     <div class="mb-3">
@@ -522,6 +525,7 @@ while ($row = mysqli_fetch_assoc($result_kondisi)) {
                             <option value="GULUNG DINAMO">GULUNG DINAMO</option>
                         </select>
                     </div>
+                    <?php gd_size_field($koneksi); ?>
                     <div class="mb-3">
                         <label class="form-label fw-bold">Keterangan Service</label>
                         <textarea class="form-control" id="keterangan_service_mesin" name="keterangan_service_mesin" rows="3" placeholder="Deskripsi kondisi atau service"></textarea>
@@ -735,7 +739,7 @@ function hapusMesin(id, name) {
 
 /* ============ FORM KONDISI (dipindahkan dari kondisi_mesin.php) ============ */
 function resetFormTambahKondisi() {
-    document.getElementById('formKondisi').reset();
+    document.getElementById('formKondisi').reset(); gdRefresh(false, []);
     document.getElementById('id_edit_kondisi').value = '0';
     document.getElementById('start_date_kondisi').value = new Date().toISOString().split('T')[0];
     if (document.getElementById('end_date_kondisi')) {
@@ -799,5 +803,6 @@ $('#formImport').on('submit', function (e) {
     alert('Fungsi import CSV dinonaktifkan sementara.');
 });
 </script>
+<?php gd_size_script(); ?>
 </body>
 </html>
