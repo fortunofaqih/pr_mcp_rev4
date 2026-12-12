@@ -304,7 +304,7 @@ if ($is_finance) {
 
                     <!-- Update Status BAN -->
                     <li class="nav-item">
-                        <a href="modul/transaksi/update_status_pemasangan_ban.php" class="nav-link">
+                        <a href="modul/ban/update_status_pemasangan_ban.php" class="nav-link">
                             <i class="fas fa-circle me-2"></i> Update Status BAN
                         </a>
                     </li>
@@ -1470,4 +1470,4 @@ document.addEventListener("DOMContentLoaded", function() {
 });
 </script>
 </body>
-</html>  
+</html>

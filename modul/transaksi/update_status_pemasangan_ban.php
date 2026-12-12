@@ -2,7 +2,7 @@
 // ============================================================
 // modul/transaksi/update_status_pemasangan_ban.php
 // Update status pemasangan ban (hanya item dengan is_ban = 1)
-// PO otomatis CLOSE bila semua ban terpasang
+// PO/PRB tidak ditutup oleh input pemasangan; finalisasi oleh Finance
 // ============================================================
 session_start();
 require_once __DIR__ . '/../../config/koneksi.php';
@@ -24,109 +24,34 @@ if (!$role_ok) {
 $username_login = $_SESSION['username'] ?? '';
 $nama_login     = strtoupper($_SESSION['nama'] ?? $username_login);
 
-// ── PROSES POST ───────────────────────────────────────────────
+require_once __DIR__ . '/ban_luar_operasional_common.php';
+$csrf_ban2 = ban2Token();
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    $id_detail    = (int)($_POST['id_detail']  ?? 0);
-    $aksi         = $_POST['aksi']             ?? '';
-    $id_po_redir  = (int)($_POST['id_po']      ?? 0);
-    $id_req_redir = (int)($_POST['id_request'] ?? 0);
-    $tgl_pasang   = $_POST['tgl_pasang']       ?? '';
-
-    if (!$id_detail || $aksi !== 'pasang') {
-        header('location:update_status_pemasangan_ban.php?pesan=invalid');
-        exit;
-    }
-
-    // Validasi tanggal wajib diisi
-    if (empty($tgl_pasang)) {
-        header('location:update_status_pemasangan_ban.php?id_po=' . $id_po_redir . '&pesan=gagal&msg=' . urlencode('Tanggal pemasangan harus diisi!'));
-        exit;
-    }
-    
-    // Validasi format tanggal
-    if (!strtotime($tgl_pasang)) {
-        header('location:update_status_pemasangan_ban.php?id_po=' . $id_po_redir . '&pesan=gagal&msg=' . urlencode('Format tanggal tidak valid!'));
-        exit;
-    }
-
-    $now      = date('Y-m-d H:i:s');
-    $nama_esc = mysqli_real_escape_string($koneksi, $nama_login);
-    $user_esc = mysqli_real_escape_string($koneksi, $username_login);
-
-    mysqli_begin_transaction($koneksi);
+    $id=(int)($_POST['id_detail']??0); $po=(int)($_POST['id_po']??0);
+    $tgl=$_POST['tgl_pasang']??''; $open=false; $tab='open';
     try {
-        // Cek status lengkap sebelum update
-        $cek_status = mysqli_fetch_assoc(mysqli_query($koneksi,
-            "SELECT d.*, 
-                    s.id_stok AS stok_id
-             FROM tr_request_detail d
-             LEFT JOIN stok_ban_luar s ON s.id_detail = d.id_detail 
-                AND s.tipe_transaksi = 'MASUK'
-             WHERE d.id_detail = $id_detail AND d.is_ban = 1"
-        ));
-        
-        if (!$cek_status) {
-            throw new Exception('Data detail tidak ditemukan');
-        }
-        
-        // Cek kondisi: status beli = TERBELI
-        if ($cek_status['status_item'] !== 'TERBELI') {
-            throw new Exception('Ban belum berstatus TERBELI. Harap lengkapi proses pembelian terlebih dahulu.');
-        }
-        
-        // Cek apakah stok sudah masuk
-        if ($cek_status['stok_id'] === null) {
-            throw new Exception('Ban belum masuk stok. Harap lakukan entry stok masuk terlebih dahulu.');
-        }
-        
-        if ($cek_status['status_pasang'] === 'TERPASANG') {
-            throw new Exception('Ban sudah terpasang sebelumnya.');
-        }
-
-        // Update status pemasangan - TANGGAL PEMASANGAN AKAN TERSIMPAN DI KOLOM tgl_pasang
-        // PADA TABEL tr_request_detail
-        $update_query = "UPDATE tr_request_detail SET 
-                            status_pasang = 'TERPASANG',
-                            tgl_pasang    = '$tgl_pasang',
-                            pasang_oleh   = '$nama_esc'
-                         WHERE id_detail = $id_detail AND is_ban = 1";
-                         
-        if (!mysqli_query($koneksi, $update_query)) {
-            throw new Exception('Gagal update pasang: ' . mysqli_error($koneksi));
-        }
-
-        if (mysqli_affected_rows($koneksi) === 0) {
-            throw new Exception('Tidak ada data yang diupdate.');
-        }
-
-        // Cek apakah PO bisa otomatis CLOSE
-        $po_jadi_close = false;
-        if ($id_req_redir > 0) {
-            $ban_belum = (int)(mysqli_fetch_assoc(mysqli_query($koneksi,
-                "SELECT COUNT(*) AS jml FROM tr_request_detail
-                 WHERE id_request = $id_req_redir AND is_ban = 1 AND status_pasang = 'BELUM_TERPASANG'"))['jml'] ?? 0);
-
-            if ($ban_belum === 0) {
-                mysqli_query($koneksi,
-                    "UPDATE tr_purchase_order SET status_po = 'CLOSE'
-                     WHERE id_request = $id_req_redir AND status_po = 'OPEN'");
-                mysqli_query($koneksi,
-                    "UPDATE tr_request SET status_request = 'SELESAI', updated_by = '$user_esc', updated_at = '$now'
-                     WHERE id_request = $id_req_redir AND status_request != 'SELESAI'");
-                $po_jadi_close = true;
-            }
-        }
-
-        mysqli_commit($koneksi);
-        $tab_redir = $po_jadi_close ? 'close' : 'open';
-        header("location:update_status_pemasangan_ban.php?id_po=$id_po_redir&tab=$tab_redir&pesan=berhasil");
-        exit;
-
-    } catch (Exception $e) {
-        mysqli_rollback($koneksi);
-        error_log('update_status_pemasangan_ban.php ERROR: ' . $e->getMessage());
-        header('location:update_status_pemasangan_ban.php?id_po=' . $id_po_redir . '&pesan=gagal&msg=' . urlencode($e->getMessage()));
-        exit;
+        ban2CheckToken();
+        if ($id<=0 || $po<=0 || ($_POST['aksi']??'')!=='pasang' || !ban2Date($tgl)) throw new DomainException('Data atau tanggal pemasangan tidak valid.');
+        mysqli_begin_transaction($koneksi); $open=true;
+        $r=ban2Lock($koneksi,$id); $req=(int)$r['id_request'];
+        $p=ban2Row($koneksi,"SELECT status_po FROM tr_purchase_order WHERE id_po=$po AND id_request=$req FOR UPDATE");
+        $pending=ban2Pending($r); $legacy=ban2Legacy($r);
+        if (!$p || !in_array($p['status_po'],['OPEN','CLOSE'],true) || (!$pending && !$legacy) || ($pending && $p['status_po']!=='OPEN')) throw new DomainException('PO atau verifikasi pembayaran tidak valid.');
+        $tab=$p['status_po']==='CLOSE'?'close':'open';
+        $s=ban2Stock($koneksi,$id);
+        if ($pending ? !ban2Complete($s,$r['jumlah']) : (int)$s['n']===0) throw new DomainException('Lengkapi stok ban bekas terlebih dahulu.');
+        if ($r['status_pasang']==='TERPASANG') throw new DomainException('Ban sudah terpasang.');
+        $actor=ban2Esc($koneksi,$nama_login);
+        ban2Query($koneksi,"UPDATE tr_request_detail SET status_pasang='TERPASANG',tgl_pasang='$tgl',pasang_oleh='$actor' WHERE id_detail=$id AND is_ban=1");
+        if (mysqli_affected_rows($koneksi)!==1) throw new RuntimeException('Update pemasangan gagal.');
+        // Tidak menutup PO atau PRB sebelum pembayaran. Finance tetap pemilik finalisasi.
+        mysqli_commit($koneksi); $open=false;
+        header("location:update_status_pemasangan_ban.php?id_po=$po&tab=$tab&pesan=berhasil"); exit;
+    } catch (Throwable $e) {
+        if ($open) mysqli_rollback($koneksi);
+        if (!$e instanceof DomainException) error_log('ban2 install: '.$e->getMessage());
+        $msg=$e instanceof DomainException?$e->getMessage():'Gagal menyimpan pemasangan. Hubungi administrator.';
+        header("location:update_status_pemasangan_ban.php?id_po=$po&tab=$tab&pesan=gagal&msg=".urlencode($msg)); exit;
     }
 }
 
@@ -163,11 +88,12 @@ $sw_open  = searchWhere($search_po, $koneksi);
 $sw_close = searchWhere($search_po, $koneksi);
 
 $base_select = "SELECT p.*, r.no_request, r.nama_pemesan, r.keterangan AS tujuan,
-                       r.status_request, r.updated_at AS tgl_close,
+                       r.status_request, r.kategori_pr,r.status_approval,r.void_by,pay.status_bayar, r.updated_at AS tgl_close,
                        s.nama_supplier,
                        u_admin.nama_lengkap AS nama_admin_pembuat
                 FROM tr_purchase_order p
                 JOIN tr_request r ON p.id_request = r.id_request
+                LEFT JOIN tr_prb_pembayaran pay ON pay.id_request=r.id_request
                 LEFT JOIN master_supplier s ON p.id_supplier = s.id_supplier
                 LEFT JOIN users u_admin ON r.created_by = u_admin.username";
 
@@ -207,9 +133,10 @@ if ($id_po_filter) {
         "SELECT d.*,
                 b.nama_barang AS nama_master,
                 m.plat_nomor,
-                s.id_stok AS stok_id,
-                s.tgl_transaksi AS tgl_masuk_stok,
-                s.keterangan AS stok_keterangan,
+                (SELECT MIN(s.id_stok) FROM stok_ban_luar s WHERE s.tipe_transaksi='MASUK' AND " . ban2StockCondition() . ") AS stok_id,
+                (SELECT MAX(s.tgl_transaksi) FROM stok_ban_luar s WHERE s.tipe_transaksi='MASUK' AND " . ban2StockCondition() . ") AS tgl_masuk_stok,
+                (SELECT COALESCE(SUM(s.qty),0) FROM stok_ban_luar s WHERE s.tipe_transaksi='MASUK' AND " . ban2StockCondition() . ") AS stok_qty,
+                pb.id_pembelian,
                 pb.tgl_beli_barang,
                 pb.id_user_beli,
                 u.nama_lengkap AS nama_pembeli,
@@ -217,9 +144,7 @@ if ($id_po_filter) {
         FROM tr_request_detail d
         LEFT JOIN master_barang b ON d.id_barang = b.id_barang
         LEFT JOIN master_mobil  m ON d.id_mobil  = m.id_mobil
-        LEFT JOIN stok_ban_luar s ON s.id_detail = d.id_detail 
-            AND s.tipe_transaksi = 'MASUK'
-        LEFT JOIN pembelian pb ON pb.id_request_detail = d.id_detail
+        LEFT JOIN pembelian pb ON pb.id_pembelian=(SELECT MAX(px.id_pembelian) FROM pembelian px WHERE px.id_request_detail=d.id_detail AND (px.id_request=d.id_request OR px.no_request='" . ban2Esc($koneksi,$po_detail['no_request']) . "'))
         LEFT JOIN users u ON u.id_user = pb.id_user_beli
         WHERE d.id_request = $id_request_sel
         AND d.is_ban = 1
@@ -776,10 +701,10 @@ body {
             <div style="padding:12px 16px;border-bottom:1px solid var(--border);background:linear-gradient(to right,#fffbeb,#fff);display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
                 <div style="font-weight:800;font-size:.84rem;color:var(--navy);display:flex;align-items:center;gap:6px;">
                     <i class="fas fa-<?= $is_close_view ? 'lock' : 'circle' ?>" style="color:<?= $is_close_view ? 'var(--slate)' : 'var(--amber)' ?>;font-size:<?= $is_close_view ? '1rem' : '.55rem' ?>;"></i>
-                    <?= $is_close_view ? 'Histori Pemasangan Ban — Readonly' : 'Daftar Ban — Update Status Pemasangan' ?>
+                    <?= $is_close_view ? 'Histori Pemasangan Ban' : 'Daftar Ban — Update Status Pemasangan' ?>
                 </div>
                 <?php if ($is_close_view): ?>
-                <span class="bdg bdg-close"><i class="fas fa-lock me-1"></i>SELESAI</span>
+                <span class="bdg bdg-close"><i class="fas fa-check me-1"></i>PO CLOSE</span>
                 <?php endif; ?>
             </div>
 
@@ -803,15 +728,13 @@ body {
                             <th width="140">Status Beli</th>
                             <th width="160">Status Stok</th>
                             <th width="160">Status Pasang</th>
-                            <?php if (!$is_close_view): ?>
                             <th width="220">Aksi</th>
-                            <?php endif; ?>
                         </tr>
                     </thead>
                     <tbody id="itemTableBody">
                    <?php if (empty($rows_item)): ?>
                         <tr>
-                            <td colspan="<?= $is_close_view ? 8 : 9 ?>" style="text-align:center;padding:30px;color:var(--slate);">
+                            <td colspan="9" style="text-align:center;padding:30px;color:var(--slate);">
                                 <i class="fas fa-minus" style="opacity:.3;"></i> Tidak ada item ban pada PO ini.
                             </td>
                         </tr>
@@ -822,13 +745,16 @@ body {
                             $status_item   = $d['status_item']  ?? '';
                             $status_pasang = $d['status_pasang'] ?? 'BELUM_TERPASANG';
                             $sudah_beli    = ($status_item === 'TERBELI');
-                            $stok_masuk    = ($d['stok_id'] !== null);
+                            $pre_finance = ban2Pending($po_detail) && !$is_close_view && !in_array($status_item,['REJECTED','RETUR'],true);
+                            $legacy = ban2Legacy(array_merge($po_detail,$d)) && !in_array($status_item,['REJECTED','RETUR'],true);
+                            $boleh_pasang = $pre_finance || $legacy;
+                            $stok_masuk = $pre_finance ? ban2Complete(['qty'=>$d['stok_qty']],$d['jumlah']) : ($d['stok_id'] !== null);
                             $keterangan    = $d['keterangan']   ?? '';
                             $kwalifikasi   = $d['kwalifikasi']  ?? '';
                             $harga_est     = $d['harga_satuan_estimasi'] ?? '';
                             
                             // Cek apakah tombol bisa aktif
-                            $tombol_aktif = ($sudah_beli && $stok_masuk && $status_pasang !== 'TERPASANG');
+                            $tombol_aktif = ($boleh_pasang && $stok_masuk && $status_pasang !== 'TERPASANG');
                     ?>
                         <tr data-search="<?= htmlspecialchars(strtolower($nama . ' ' . $unit . ' ' . $keterangan . ' ' . $kwalifikasi . ' ' . $harga_est)) ?>">
                             <td style="text-align:center;color:var(--slate);font-size:.73rem;"><?= $i + 1 ?></td>
@@ -877,7 +803,9 @@ body {
                             </td>
                             <!-- Status Beli -->
                             <td style="text-align:center;">
-                                <?php if ($sudah_beli): ?>
+                                <?php if ($pre_finance): ?>
+                                    <span class="bdg bdg-pending">MENUNGGU FINANCE</span>
+                                <?php elseif ($sudah_beli): ?>
                                     <span class="bdg bdg-done"><i class="fas fa-check me-1"></i>TERBELI</span>
                                     <div style="font-size:.63rem;color:var(--slate);margin-top:3px;">
                                         <?= !empty($d['tgl_beli_barang']) ? date('d/m/Y', strtotime($d['tgl_beli_barang'])) : '' ?>
@@ -916,13 +844,12 @@ body {
                                     <span class="bdg bdg-ban-no"><i class="fas fa-clock me-1"></i>BELUM PASANG</span>
                                 <?php endif; ?>
                             </td>
-                            <?php if (!$is_close_view): ?>
-                                <td style="text-align:center;">
+                            <td style="text-align:center;">
                                     <div style="display:flex;flex-direction:column;gap:5px;align-items:center;">
                                     <?php if ($status_pasang !== 'TERPASANG'): ?>
-                                        <?php if (!$sudah_beli): ?>
+                                        <?php if (!$boleh_pasang): ?>
                                             <span class="nota-warning">
-                                                <i class="fas fa-exclamation-triangle"></i> Menunggu Status Beli
+                                                <i class="fas fa-exclamation-triangle"></i> Menunggu Verifikasi Pembayaran
                                             </span>
                                         <?php elseif (!$stok_masuk): ?>
                                             <span class="nota-warning">
@@ -933,7 +860,7 @@ body {
                                                 <input type="hidden" name="id_detail"  value="<?= (int)$d['id_detail'] ?>">
                                                 <input type="hidden" name="id_po"      value="<?= $id_po_filter ?>">
                                                 <input type="hidden" name="id_request" value="<?= $id_request_sel ?>">
-                                                <input type="hidden" name="aksi"       value="pasang">
+                                                <input type="hidden" name="aksi" value="pasang"><input type="hidden" name="csrf_ban2" value="<?= htmlspecialchars($csrf_ban2) ?>">
                                                 <div style="display:flex;flex-direction:column;gap:5px;align-items:center;">
                                                     <div style="display:flex;gap:5px;align-items:center;">
                                                         <input type="date" 
@@ -960,7 +887,6 @@ body {
                                     <?php endif; ?>
                                     </div>
                                 </td>
-                                <?php endif; ?>
                         </tr>
                     <?php endforeach; endif; ?>
                     </tbody>

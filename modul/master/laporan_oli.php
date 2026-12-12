@@ -168,11 +168,19 @@ $whereSql = 'WHERE ' . implode(' AND ', $where);
 $sql = "
     SELECT
         r.*,
-        o.nama_oli
+        o.nama_oli,
+        COALESCE(NULLIF(TRIM(r.driver_tetap), ''), mm_id.driver_tetap, mm_plat.driver) AS driver_laporan
     FROM riwayat_oli r
 
     JOIN master_oli o
         ON o.id_oli = r.id_oli
+    LEFT JOIN master_mobil mm_id
+        ON r.tujuan_tipe = 'KENDARAAN' AND mm_id.id_mobil = r.id_mobil
+    LEFT JOIN (
+        SELECT plat_nomor, MAX(driver_tetap) AS driver
+        FROM master_mobil GROUP BY plat_nomor HAVING COUNT(*) = 1
+    ) mm_plat ON r.tujuan_tipe = 'KENDARAAN' AND r.id_mobil IS NULL
+        AND mm_plat.plat_nomor COLLATE utf8mb4_general_ci = r.tujuan_nama COLLATE utf8mb4_general_ci
 
     $whereSql
 
@@ -225,6 +233,13 @@ function h($v)
         ENT_QUOTES,
         'UTF-8'
     );
+}
+
+function oliReportDate($v) {
+    return $v === null || $v === '' || $v === '0000-00-00' ? '-' : date('d/m/Y', strtotime($v));
+}
+function oliReportKm($v) {
+    return $v === null || $v === '' ? '-' : (string)(int)$v;
 }
 
 function labelOliMutasi($jenis)
@@ -381,18 +396,22 @@ body {
 <table class="t">
 
 <thead>
-
 <tr>
-    <th style="width:4%;">No</th>
-    <th style="width:9%;">Tanggal</th>
-    <th style="width:16%;">Jenis Oli</th>
-    <th style="width:14%;">Jenis</th>
-    <th style="width:10%;">Masuk (L)</th>
-    <th style="width:10%;">Keluar (L)</th>
-    <th style="width:17%;">Tujuan</th>
-    <th style="width:20%;">Keterangan</th>
+    <th style="width:3%;">No</th>
+    <th style="width:7%;">Tanggal</th>
+    <th style="width:9%;">Jenis Oli</th>
+    <th style="width:10%;">Jenis</th>
+    <th style="width:6%;">Masuk (L)</th>
+    <th style="width:6%;">Keluar (L)</th>
+    <th style="width:11%;">Tujuan</th>
+    <th style="width:8%;">Referensi</th>
+    <th style="width:7%;">Terakhir Ganti Oli</th>
+    <th style="width:6%;">KM Sebelumnya</th>
+    <th style="width:7%;">Ganti Oli Baru</th>
+    <th style="width:6%;">KM Saat Ini</th>
+    <th style="width:6%;">Selisih KM</th>
+    <th style="width:8%;">Keterangan</th>
 </tr>
-
 </thead>
 
 
@@ -435,6 +454,9 @@ if (count($rows)):
                 ' -'
             );
 
+            if ($r['tujuan_tipe'] === 'KENDARAAN' && trim((string)($r['driver_laporan'] ?? '')) !== '') {
+                $tujuan .= ' / ' . $r['driver_laporan'];
+            }
             if ($tujuan === '') {
                 $tujuan = '-';
             }
@@ -486,7 +508,13 @@ if (count($rows)):
         <?= h($tujuan) ?>
     </td>
 
-    <td>
+    <td><?= h($r['no_referensi'] ?: '-') ?></td>
+        <td class="center"><?= $r['tujuan_tipe'] === 'KENDARAAN' ? h(oliReportDate($r['terakhir_ganti_oli'])) : '-' ?></td>
+        <td class="right"><?= $r['tujuan_tipe'] === 'KENDARAAN' ? h(oliReportKm($r['km_sebelumnya'])) : '-' ?></td>
+        <td class="center"><?= $r['tujuan_tipe'] === 'KENDARAAN' ? h(oliReportDate($r['ganti_oli_baru'])) : '-' ?></td>
+        <td class="right"><?= $r['tujuan_tipe'] === 'KENDARAAN' ? h(oliReportKm($r['km_saat_ini'])) : '-' ?></td>
+        <td class="right"><?= $r['tujuan_tipe'] === 'KENDARAAN' ? h(oliReportKm($r['selisih_km'])) : '-' ?></td>
+        <td>
         <?= h($r['keterangan'] ?: '-') ?>
     </td>
 
@@ -499,7 +527,7 @@ else:
 ?>
 
 <tr>
-    <td colspan="8" class="center">
+    <td colspan="14" class="center">
         Tidak ada transaksi untuk filter yang dipilih.
     </td>
 </tr>

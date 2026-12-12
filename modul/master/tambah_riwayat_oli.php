@@ -7,6 +7,7 @@ session_start();
 require_once __DIR__ . '/../../config/koneksi.php';
 require_once __DIR__ . '/../../auth/check_session.php';
 require_once __DIR__ . '/oli_helper.php';
+require_once __DIR__ . '/oli_kendaraan_helper.php';
 
 if (($_SESSION['status'] ?? '') !== 'login') {
     header("location:../../login.php?pesan=belum_login");
@@ -126,6 +127,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     }
 
+    try {
+        $km = oli_km_fields($koneksi, $jenis, $tujuanTipe, $tanggal);
+    } catch (InvalidArgumentException $e) {
+        $_SESSION['error'] = $e->getMessage();
+        header("Location: tambah_riwayat_oli.php"); exit;
+    }
+
     $stmt = $koneksi->prepare("
         INSERT INTO riwayat_oli
         (
@@ -139,6 +147,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             no_referensi,
             tujuan_tipe,
             tujuan_nama,
+            id_mobil,
+            driver_tetap,
+            terakhir_ganti_oli,
+            km_sebelumnya,
+            ganti_oli_baru,
+            km_saat_ini,
+            selisih_km,
+
             keterangan,
             status_transaksi,
             created_by
@@ -148,14 +164,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             ?, ?, ?, ?, ?,
             'MANUAL',
             NULL,
-            ?, ?, ?, ?,
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
             'AKTIF',
             ?
         )
     ");
 
     $stmt->bind_param(
-        "isssdsssss",
+        "isssdsssissisiiss",
         $idOli,
         $tanggal,
         $jenis,
@@ -164,6 +180,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $noRef,
         $tujuanTipe,
         $tujuanNama,
+        $km['id_mobil'],
+        $km['driver_tetap'],
+        $km['terakhir_ganti_oli'],
+        $km['km_sebelumnya'],
+        $km['ganti_oli_baru'],
+        $km['km_saat_ini'],
+        $km['selisih_km'],
         $ket,
         $user
     );
@@ -235,7 +258,7 @@ $oli = $koneksi->query("
 
 // Daftar tujuan aktif, tanpa mengubah data master.
 $mesinList = $koneksi->query("SELECT id, id_mesin, name FROM master_mesin WHERE active = 1 ORDER BY id_mesin, name");
-$mobilList = $koneksi->query("SELECT id_mobil, plat_nomor, jenis_kendaraan, merk_tipe FROM master_mobil WHERE status_aktif = 'AKTIF' ORDER BY plat_nomor");
+$mobilList = $koneksi->query("SELECT id_mobil, plat_nomor, jenis_kendaraan, merk_tipe, driver_tetap FROM master_mobil WHERE status_aktif = 'AKTIF' ORDER BY plat_nomor");
 
 function h($v)
 {
@@ -541,7 +564,7 @@ body {
                                     <select name="tujuan_id" id="tujuanMobil" class="form-select" disabled>
                                         <option value="">-- Pilih Kendaraan --</option>
                                         <?php while ($m = $mobilList->fetch_assoc()): ?>
-                                            <option value="<?= (int)$m['id_mobil'] ?>"><?= h(implode(' - ', array_filter([$m['plat_nomor'], $m['jenis_kendaraan'], $m['merk_tipe']]))) ?></option>
+                                            <option data-driver="<?= h($m['driver_tetap']) ?>" value="<?= (int)$m['id_mobil'] ?>"><?= h(implode(' - ', array_filter([$m['plat_nomor'], $m['jenis_kendaraan'], $m['merk_tipe'], $m['driver_tetap']]))) ?></option>
                                         <?php endwhile; ?>
                                     </select>
                                 </div>
@@ -556,8 +579,7 @@ body {
                     </div>
 
                 </div>
-
-
+<div class="col-12 oliKmPanel" hidden><div class="border rounded p-3"><div class="row g-3"><div class="col-md-6"><input class="form-control oliDriver" aria-label="Nama pengemudi" readonly></div><div class="col-md-6"><label class="fw-bold">Terakhir Ganti Oli</label><input type="date" name="terakhir_ganti_oli" class="form-control"></div><div class="col-md-6"><label class="fw-bold">KM Sebelumnya</label><input type="number" name="km_sebelumnya" class="form-control" min="0" step="1" max="2147483647"></div><div class="col-md-6"><label class="fw-bold">Ganti Oli Baru</label><input type="date" name="ganti_oli_baru" class="form-control"></div><div class="col-md-6"><label class="fw-bold">KM Saat Ini</label><input type="number" name="km_saat_ini" class="form-control" min="0" step="1" max="2147483647"></div><div class="col-md-6"><label class="fw-bold">Selisih KM</label><input type="number" name="selisih_km" class="form-control" min="0" step="1" max="2147483647" readonly></div><div class="col-12 small text-danger oliKmError" role="status"></div></div></div></div>
                 <div class="col-12">
 
                     <label class="form-label fw-bold">
@@ -690,5 +712,6 @@ refreshSaldo();
 
 </script>
 
+<script src="oli_kendaraan.js?v=20261210-2"></script>
 </body>
 </html>

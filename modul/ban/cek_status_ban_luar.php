@@ -8,111 +8,76 @@ if ($_SESSION['status'] != "login") {
     exit;
 }
 
-$user_login = $_SESSION['nama'] ?? 'Unknown';
-
-// ═══════════════════════════════════════════════════════════════
-// PROSES: Masuk Stok Ban (POST)
-// ═══════════════════════════════════════════════════════════════
-$pesan      = '';
-$pesan_type = '';
-
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['aksi']) && $_POST['aksi'] === 'masuk_stok') {
-
-    $id_pembelian   = (int)   $_POST['id_pembelian'];
-    $id_mobil       = (int)   $_POST['id_mobil'];
-    $plat_nomor     = mysqli_real_escape_string($koneksi, trim($_POST['plat_nomor']));
-    $driver         = mysqli_real_escape_string($koneksi, trim($_POST['driver']));
-    $nama_barang    = mysqli_real_escape_string($koneksi, trim($_POST['nama_barang']));
-    $no_request     = mysqli_real_escape_string($koneksi, trim($_POST['no_request']));
-    $qty            = (float)  $_POST['qty'];
-    $tgl_transaksi  = mysqli_real_escape_string($koneksi, trim($_POST['tgl_transaksi']));
-    $keterangan     = mysqli_real_escape_string($koneksi, trim($_POST['keterangan'] ?? ''));
-
-    // Cek apakah sudah pernah dimasukkan
-    $cek = mysqli_query($koneksi, "SELECT is_masuk_stok_ban FROM pembelian WHERE id_pembelian = $id_pembelian");
-    $row_cek = mysqli_fetch_assoc($cek);
-
-    if (!$row_cek) {
-        $pesan = 'Data pembelian tidak ditemukan.';
-        $pesan_type = 'danger';
-    } elseif ($row_cek['is_masuk_stok_ban'] == 1) {
-        $pesan = 'Ban ini sudah pernah dimasukkan ke stok.';
-        $pesan_type = 'warning';
-    } else {
-        // Hitung stok saat ini untuk ditampilkan (info saja)
-        $sql_total = "SELECT 
-                        COALESCE(SUM(CASE WHEN tipe_transaksi='MASUK'  THEN qty ELSE 0 END), 0) -
-                        COALESCE(SUM(CASE WHEN tipe_transaksi='KELUAR' THEN qty ELSE 0 END), 0) AS stok_now
-                      FROM stok_ban_luar";
-        $res_total  = mysqli_query($koneksi, $sql_total);
-        $row_total  = mysqli_fetch_assoc($res_total);
-        $stok_now   = $row_total['stok_now'] ?? 0;
-
-        // Insert ke stok_ban_luar
-        $sql_ins = "INSERT INTO stok_ban_luar 
-                        (id_pembelian, no_request, id_mobil, plat_nomor, driver,
-                         nama_barang, qty, tipe_transaksi, tgl_transaksi, input_oleh, keterangan)
-                    VALUES
-                        ($id_pembelian, '$no_request', $id_mobil, '$plat_nomor', '$driver',
-                         '$nama_barang', $qty, 'MASUK', '$tgl_transaksi', '$user_login', '$keterangan')";
-
-        if (mysqli_query($koneksi, $sql_ins)) {
-            // Update flag di tabel pembelian
-            mysqli_query($koneksi, "UPDATE pembelian SET is_masuk_stok_ban = 1 WHERE id_pembelian = $id_pembelian");
-            $pesan      = "Ban <strong>$nama_barang</strong> berhasil dimasukkan ke stok ban luar.";
-            $pesan_type = 'success';
-        } else {
-            $pesan      = 'Gagal menyimpan data: ' . mysqli_error($koneksi);
-            $pesan_type = 'danger';
-        }
+require_once __DIR__ . '/ban_luar_operasional_common.php';
+$user_login = $_SESSION['nama'] ?? $_SESSION['username'] ?? 'Unknown';
+$csrf_ban2 = ban2Token();
+$pesan = ''; $pesan_type = '';
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['aksi'] ?? '') === 'masuk_stok') {
+    $open = false;
+    try {
+        ban2CheckToken();
+        $id = (int)($_POST['id_detail'] ?? 0);
+        $tgl = $_POST['tgl_transaksi'] ?? '';
+        if ($id <= 0 || !ban2Date($tgl)) throw new DomainException('Detail atau tanggal masuk stok tidak valid.');
+        mysqli_begin_transaction($koneksi); $open = true;
+        $r = ban2Lock($koneksi,$id);
+        $pending = ban2Pending($r); $legacy = ban2Legacy($r);
+        if ($pending) { $req=(int)$r['id_request']; $po=ban2Row($koneksi,"SELECT status_po FROM tr_purchase_order WHERE id_request=$req ORDER BY id_po DESC LIMIT 1 FOR UPDATE"); if (!$po || $po['status_po']!=='OPEN') throw new DomainException('PO aktif belum OPEN.'); }
+        if (!$pending && !$legacy) throw new DomainException('PRB belum diverifikasi pembayaran atau tidak aktif.');
+        $stock = ban2Stock($koneksi,$id);
+        if ((int)$stock['n'] > 0 || !empty($r['purchase']['is_masuk_stok_ban'])) throw new DomainException('Stok sudah pernah dicatat. Hubungi administrator jika perlu koreksi.');
+        $p = $r['purchase'];
+        $qty = filter_var($_POST['qty'] ?? null,FILTER_VALIDATE_FLOAT);
+        $expected = $pending ? (float)$r['jumlah'] : (float)$p['qty'];
+        if ($qty === false || $qty <= 0 || $qty > $expected || ($pending && abs($qty-$expected)>0.00001)) throw new DomainException('Qty stok tidak sesuai jumlah ban.');
+        $mid = (int)($r['id_mobil'] ?: ($p['id_mobil']??0));
+        $m = ban2Row($koneksi,"SELECT plat_nomor,driver_tetap FROM master_mobil WHERE id_mobil=$mid");
+        $mbid=(int)$r['id_barang'];
+        $mb=ban2Row($koneksi,"SELECT nama_barang FROM master_barang WHERE id_barang=$mbid");
+        $name = $pending ? (trim((string)$r['nama_barang_manual']) ?: ($mb['nama_barang']??'')) : $p['nama_barang_beli'];
+        if (!$name || ($pending && (!$m || !$mid))) throw new DomainException('Nama ban atau kendaraan belum valid.');
+        $pid = $p ? (int)$p['id_pembelian'] : 'NULL';
+        $no=ban2Esc($koneksi,$r['no_request']); $name=ban2Esc($koneksi,$name);
+        $plat=ban2Esc($koneksi,$m['plat_nomor']??($p['plat_nomor']??''));
+        $driver=ban2Esc($koneksi,$m['driver_tetap']??'');
+        $actor=ban2Esc($koneksi,$user_login); $qty=number_format($qty,4,'.','');
+        ban2Query($koneksi,"INSERT INTO stok_ban_luar (id_detail,id_pembelian,no_request,id_mobil,plat_nomor,driver,nama_barang,qty,tipe_transaksi,tgl_transaksi,input_oleh,keterangan)
+            VALUES ($id,$pid,'$no',$mid,'$plat','$driver','$name',$qty,'MASUK','$tgl','$actor','BAN BEKAS')");
+        if ($p) ban2Query($koneksi,"UPDATE pembelian SET is_masuk_stok_ban=1 WHERE id_pembelian=$pid");
+        mysqli_commit($koneksi); $open=false;
+        $pesan='Ban bekas berhasil dimasukkan ke stok. Lanjutkan input pemasangan ban baru.'; $pesan_type='success';
+    } catch (Throwable $e) {
+        if ($open) mysqli_rollback($koneksi);
+        if (!$e instanceof DomainException) error_log('ban2 stock: '.$e->getMessage());
+        $pesan=htmlspecialchars($e instanceof DomainException?$e->getMessage():'Gagal menyimpan stok. Hubungi administrator.'); $pesan_type='danger';
     }
 }
-
-// ═══════════════════════════════════════════════════════════════
-// QUERY: Ambil semua pembelian ban luar yang BELUM masuk stok
-// Kondisi: is_ban = 1 dari tr_request_detail ATAU
-//          data pembelian ban langsung (kategori_beli LIKE ban)
-// ═══════════════════════════════════════════════════════════════
-$sql_ban = "
-    SELECT 
-        p.id_pembelian,
-        p.no_request,
-        p.tgl_beli_barang,
-        p.tgl_beli,
-        p.supplier,
-        p.nama_barang_beli,
-        p.merk_beli,
-        p.qty,
-        p.harga,
-        p.kategori_beli,
-        p.plat_nomor,
-        p.id_mobil,
-        p.keterangan,
-        p.id_request_detail,
-        p.is_masuk_stok_ban,
-        m.driver_tetap,
-        m.jenis_kendaraan,
-        m.merk_tipe,
-        rd.is_ban        AS is_ban_detail,
-        rd.status_item   AS status_item
-    FROM pembelian p
-    INNER JOIN tr_request_detail rd ON p.id_request_detail = rd.id_detail AND rd.is_ban = 1
-    LEFT JOIN  master_mobil m       ON (
-                                         (p.id_mobil > 0 AND p.id_mobil = m.id_mobil)
-                                         OR
-                                         (COALESCE(p.id_mobil, 0) = 0 AND rd.id_mobil > 0 AND rd.id_mobil = m.id_mobil)
-                                         OR
-                                         (COALESCE(p.id_mobil, 0) = 0 AND COALESCE(rd.id_mobil, 0) = 0 AND p.plat_nomor != '' AND p.plat_nomor = m.plat_nomor)
-                                       )
-    WHERE p.is_masuk_stok_ban = 0
-      AND p.no_request LIKE 'PRB%'
-    ORDER BY p.tgl_beli_barang DESC
-";
-$res_ban  = mysqli_query($koneksi, $sql_ban);
-$list_ban = [];
-while ($row = mysqli_fetch_assoc($res_ban)) {
-    $list_ban[] = $row;
-}
+$cond=ban2StockCondition();
+$sql_ban="SELECT d.id_detail AS id_request_detail, COALESCE(p.id_pembelian,0) AS id_pembelian,
+    r.no_request, p.tgl_beli_barang,p.tgl_beli, COALESCE(p.supplier,ms.nama_supplier) AS supplier,
+    CASE WHEN pay.status_bayar='MENUNGGU_FINANCE' THEN COALESCE(NULLIF(TRIM(d.nama_barang_manual),''),mb.nama_barang) ELSE p.nama_barang_beli END AS nama_barang_beli,
+    COALESCE(p.merk_beli,NULLIF(d.kwalifikasi,''),mb.merk) AS merk_beli,
+    CASE WHEN pay.status_bayar='MENUNGGU_FINANCE' THEN d.jumlah ELSE p.qty END AS qty,
+    COALESCE(p.kategori_beli,d.kategori_barang,mb.kategori) AS kategori_beli,
+    COALESCE(m.plat_nomor,p.plat_nomor) AS plat_nomor, COALESCE(m.id_mobil,d.id_mobil,0) AS id_mobil,
+    m.driver_tetap,m.merk_tipe,d.status_item,pay.status_bayar,
+    po.id_po, CASE WHEN pay.status_bayar='MENUNGGU_FINANCE' THEN 1 ELSE 0 END AS prefinance
+    FROM tr_request_detail d JOIN tr_request r ON r.id_request=d.id_request
+    LEFT JOIN tr_prb_pembayaran pay ON pay.id_request=r.id_request
+    LEFT JOIN pembelian p ON p.id_pembelian=(SELECT MAX(pp.id_pembelian) FROM pembelian pp WHERE pp.id_request_detail=d.id_detail AND (pp.id_request=r.id_request OR pp.no_request COLLATE utf8mb4_general_ci = r.no_request COLLATE utf8mb4_general_ci))
+    LEFT JOIN tr_purchase_order po ON po.id_po=(SELECT MAX(px.id_po) FROM tr_purchase_order px WHERE px.id_request=r.id_request)
+    LEFT JOIN master_supplier ms ON ms.id_supplier=po.id_supplier
+    LEFT JOIN master_barang mb ON mb.id_barang=d.id_barang
+    LEFT JOIN master_mobil m ON m.id_mobil=COALESCE(NULLIF(d.id_mobil,0),NULLIF(p.id_mobil,0))
+    WHERE d.is_ban=1 AND r.kategori_pr='BESAR' AND r.status_approval='APPROVED' AND COALESCE(r.void_by,'')=''
+    AND COALESCE(d.status_item,'') NOT IN ('REJECTED','RETUR')
+    AND ((r.status_request='PROSES' AND pay.status_bayar='MENUNGGU_FINANCE' AND po.status_po='OPEN')
+       OR (r.status_request IN ('PROSES','SELESAI') AND d.status_item='TERBELI' AND p.id_pembelian IS NOT NULL AND (pay.status_bayar='LUNAS' OR pay.status_bayar IS NULL)))
+    AND COALESCE(p.is_masuk_stok_ban,0)=0
+    AND NOT EXISTS (SELECT 1 FROM stok_ban_luar s WHERE s.tipe_transaksi='MASUK' AND $cond)
+    ORDER BY COALESCE(p.tgl_beli_barang,r.tgl_request) DESC,d.id_detail DESC";
+$res_ban=ban2Query($koneksi,$sql_ban); $list_ban=[];
+while ($row=mysqli_fetch_assoc($res_ban)) $list_ban[]=$row;
 mysqli_free_result($res_ban);
 
 // Hitung statistik ringkas
@@ -125,7 +90,7 @@ $res_sn        = mysqli_query($koneksi, $sql_stok_now);
 $row_sn        = mysqli_fetch_assoc($res_sn);
 $stok_total    = $row_sn['stok_total'] ?? 0;
 
-$sql_sudah     = "SELECT COUNT(*) AS jml FROM pembelian WHERE is_masuk_stok_ban = 1";
+$sql_sudah     = "SELECT COUNT(*) AS jml FROM stok_ban_luar WHERE tipe_transaksi='MASUK'";
 $res_sudah     = mysqli_query($koneksi, $sql_sudah);
 $row_sudah     = mysqli_fetch_assoc($res_sudah);
 $total_sudah   = $row_sudah['jml'] ?? 0;
@@ -305,7 +270,7 @@ $total_sudah   = $row_sudah['jml'] ?? 0;
                     <h6 class="fw-bold mb-0 text-primary">
                         <i class="fas fa-list-check me-2"></i>Daftar Pembelian Ban Luar — Belum Masuk Stok
                     </h6>
-                    <small class="text-muted">Klik tombol <strong>Masuk Stok</strong> untuk memasukkan ban lama ke gudang</small>
+                    <small class="text-muted">Klik tombol <strong>Masuk Stok</strong> untuk memasukkan ban lama ke gudang. <a href="update_status_pemasangan_ban.php">Lanjut ke pemasangan ban</a>.</small>
                 </div>
             </div>
 
@@ -336,7 +301,7 @@ $total_sudah   = $row_sudah['jml'] ?? 0;
                             <td></td>
                             <td class="text-center text-muted py-5">
                                 <i class="fas fa-check-circle fa-2x text-success mb-2 d-block"></i>
-                                Semua pembelian ban luar sudah masuk ke stok gudang.
+                                Tidak ada ban luar yang menunggu input stok saat ini.
                             </td>
                             <td></td>
                             <td></td>
@@ -357,11 +322,11 @@ $total_sudah   = $row_sudah['jml'] ?? 0;
                                 <?php endif; ?>
                             </td>
                             <td>
-                                <div><?= date('d/m/Y', strtotime($b['tgl_beli_barang'])) ?></div>
-                                <small class="text-muted">Beli: <?= date('d/m/Y', strtotime($b['tgl_beli'])) ?></small>
+                                <div><?= !empty($b['tgl_beli_barang']) ? date('d/m/Y', strtotime($b['tgl_beli_barang'])) : 'Belum realisasi' ?></div>
+                                <small class="text-muted">Beli: <?= !empty($b['tgl_beli']) ? date('d/m/Y', strtotime($b['tgl_beli'])) : '—' ?></small>
                             </td>
                             <td>
-                                <div class="fw-bold text-uppercase"><?= htmlspecialchars($b['nama_barang_beli']) ?></div>
+                                <div class="fw-bold text-uppercase"><?= htmlspecialchars($b['nama_barang_beli'] ?? '') ?></div>
                                 <?php if ($b['kategori_beli']): ?>
                                     <span class="badge-ban"><?= htmlspecialchars($b['kategori_beli']) ?></span>
                                 <?php endif; ?>
@@ -383,7 +348,7 @@ $total_sudah   = $row_sudah['jml'] ?? 0;
                             <td class="text-center">
                                 <?php
                                 $st = $b['status_item'] ?? '';
-                                if ($st === 'TERBELI') {
+                                if ($b['prefinance']) { echo '<span class="badge bg-warning text-dark">MENUNGGU FINANCE</span>'; } elseif ($st === 'TERBELI') {
                                     echo '<span class="badge bg-success px-2 py-1"><i class="fas fa-check me-1"></i>TERBELI</span>';
                                 } elseif ($st === 'APPROVED') {
                                     echo '<span class="badge bg-primary px-2 py-1"><i class="fas fa-thumbs-up me-1"></i>APPROVED</span>';
@@ -401,14 +366,14 @@ $total_sudah   = $row_sudah['jml'] ?? 0;
                                 ?>
                             </td>
                             <td class="text-center">
-                                <?php if ($b['status_item'] === 'TERBELI'): ?>
+                                <?php if ($b['prefinance'] || $b['status_item'] === 'TERBELI'): ?>
                                 <button type="button"
                                     class="btn-masuk btn"
                                     data-bs-toggle="modal"
                                     data-bs-target="#modalMasukStok"
-                                    data-id="<?= $b['id_pembelian'] ?>"
+                                    data-id="<?= (int)$b['id_request_detail'] ?>" data-prefinance="<?= (int)$b['prefinance'] ?>"
                                     data-no_request="<?= htmlspecialchars($b['no_request'] ?? '') ?>"
-                                    data-nama="<?= htmlspecialchars($b['nama_barang_beli']) ?>"
+                                    data-nama="<?= htmlspecialchars($b['nama_barang_beli'] ?? '') ?>"
                                     data-qty="<?= (float)$b['qty'] ?>"
                                     data-plat="<?= htmlspecialchars($b['plat_nomor'] ?? '') ?>"
                                     data-driver="<?= htmlspecialchars($b['driver_tetap'] ?? '') ?>"
@@ -446,8 +411,8 @@ $total_sudah   = $row_sudah['jml'] ?? 0;
             </div>
             <form method="POST" action="cek_status_ban_luar.php" id="formMasukStok">
                 <div class="modal-body px-4 py-3">
-                    <input type="hidden" name="aksi"         value="masuk_stok">
-                    <input type="hidden" name="id_pembelian" id="modal_id_pembelian">
+                    <input type="hidden" name="aksi" value="masuk_stok"><input type="hidden" name="csrf_ban2" value="<?= htmlspecialchars($csrf_ban2) ?>">
+                    <input type="hidden" name="id_detail" id="modal_id_pembelian">
                     <input type="hidden" name="id_mobil"     id="modal_id_mobil">
 
                     <!-- Info stok total saat ini -->
@@ -485,12 +450,12 @@ $total_sudah   = $row_sudah['jml'] ?? 0;
                         <div class="col-md-6">
                             <label class="form-label">Plat Nomor</label>
                             <input type="text" name="plat_nomor" id="modal_plat"
-                                   class="form-control text-uppercase" placeholder="Contoh: L 1234 AB">
+                                   class="form-control text-uppercase bg-light" readonly>
                         </div>
                         <div class="col-md-6">
                             <label class="form-label">Driver</label>
                             <input type="text" name="driver" id="modal_driver"
-                                   class="form-control" placeholder="Nama driver">
+                                   class="form-control bg-light" readonly>
                         </div>
                         <div class="col-12">
                             <label class="form-label">Diinput Oleh</label>
@@ -557,7 +522,7 @@ $(document).ready(function () {
         $('#modal_id_mobil').val(btn.data('id_mobil'));
         $('#modal_no_request').val(btn.data('no_request') || '-');
         $('#modal_nama_barang').val(btn.data('nama'));
-        $('#modal_qty').val(btn.data('qty'));
+        $('#modal_qty').val(btn.data('qty')).attr('max',btn.data('qty')).prop('readonly',Number(btn.data('prefinance'))===1);
         $('#modal_plat').val(btn.data('plat'));
         $('#modal_driver').val(btn.data('driver'));
     });

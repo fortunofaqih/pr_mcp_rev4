@@ -152,11 +152,19 @@ $whereSql = 'WHERE ' . implode(' AND ', $where);
 $sql = "
     SELECT
         r.*,
-        o.nama_oli
+        o.nama_oli,
+        COALESCE(NULLIF(TRIM(r.driver_tetap), ''), mm_id.driver_tetap, mm_plat.driver) AS driver_laporan
     FROM riwayat_oli r
 
     JOIN master_oli o
         ON o.id_oli = r.id_oli
+    LEFT JOIN master_mobil mm_id
+        ON r.tujuan_tipe = 'KENDARAAN' AND mm_id.id_mobil = r.id_mobil
+    LEFT JOIN (
+        SELECT plat_nomor, MAX(driver_tetap) AS driver
+        FROM master_mobil GROUP BY plat_nomor HAVING COUNT(*) = 1
+    ) mm_plat ON r.tujuan_tipe = 'KENDARAAN' AND r.id_mobil IS NULL
+        AND mm_plat.plat_nomor COLLATE utf8mb4_general_ci = r.tujuan_nama COLLATE utf8mb4_general_ci
 
     $whereSql
 
@@ -211,6 +219,13 @@ function h($v)
     );
 }
 
+function oliReportDate($v) {
+    return $v === null || $v === '' || $v === '0000-00-00' ? '-' : date('d/m/Y', strtotime($v));
+}
+function oliReportKm($v) {
+    return $v === null || $v === '' ? '-' : number_format((int)$v, 0, '', '.');
+}
+
 function labelOliMutasi($jenis)
 {
     return [
@@ -233,10 +248,10 @@ function labelOliMutasi($jenis)
 <style>
 
 /* =========================================================
-   PENGATURAN HALAMAN CETAK — A4 PORTRAIT
+   PENGATURAN HALAMAN CETAK — A4 LANDSCAPE
    ========================================================= */
 @page {
-    size: A4 portrait;
+    size: A4 landscape;
     margin: 12mm 10mm 12mm 10mm;
 }
 
@@ -292,7 +307,7 @@ body {
 /* Konten utama */
 .page {
     padding: 10mm 10mm;
-    max-width: 210mm;
+    max-width: 297mm;
     margin: 0 auto;
 }
 
@@ -326,6 +341,8 @@ body {
 }
 
 /* ---------- Tabel detail ---------- */
+.t thead { display: table-header-group; }
+.t td, .t th { overflow-wrap: anywhere; }
 .t {
     border-collapse: collapse;
     width: 100%;
@@ -336,16 +353,16 @@ body {
     background: #8a4b08;
     color: #fff;
     border: 1px solid #000;
-    padding: 5px 4px;
+    padding: 4px 2px;
     text-align: center;
-    font-size: 10.5px;
+    font-size: 9px;
 }
 
 .t td {
     border: 1px solid #000;
-    padding: 4px 4px;
+    padding: 3px 2px;
     vertical-align: middle;
-    font-size: 10.5px;
+    font-size: 9px;
     word-wrap: break-word;
 }
 
@@ -402,7 +419,7 @@ body {
 <div class="no-print">
 
     <div class="info">
-        Pratinjau cetak — atur ukuran kertas <b>A4 Portrait</b>,
+        Pratinjau cetak — atur ukuran kertas <b>A4 Landscape</b>,
         lalu klik <b>Cetak / Save as PDF</b>.
     </div>
 
@@ -484,30 +501,40 @@ body {
     <table class="t">
 
     <colgroup>
-        <col style="width:4%;">
+        <col style="width:3%;">
+        <col style="width:7%;">
         <col style="width:9%;">
-        <col style="width:15%;">
-        <col style="width:14%;">
         <col style="width:10%;">
-        <col style="width:10%;">
-        <col style="width:18%;">
-        <col style="width:20%;">
+        <col style="width:6%;">
+        <col style="width:6%;">
+        <col style="width:11%;">
+        <col style="width:8%;">
+        <col style="width:7%;">
+        <col style="width:6%;">
+        <col style="width:7%;">
+        <col style="width:6%;">
+        <col style="width:6%;">
+        <col style="width:8%;">
     </colgroup>
 
     <thead>
-
-    <tr>
-        <th>No</th>
-        <th>Tanggal</th>
-        <th>Jenis Oli</th>
-        <th>Jenis</th>
-        <th>Masuk (L)</th>
-        <th>Keluar (L)</th>
-        <th>Tujuan</th>
-        <th>Keterangan</th>
-    </tr>
-
-    </thead>
+<tr>
+    <th>No</th>
+    <th>Tanggal</th>
+    <th>Jenis Oli</th>
+    <th>Jenis</th>
+    <th>Masuk (L)</th>
+    <th>Keluar (L)</th>
+    <th>Tujuan</th>
+    <th>Referensi</th>
+    <th>Terakhir Ganti Oli</th>
+    <th>KM Sebelumnya</th>
+    <th>Ganti Oli Baru</th>
+    <th>KM Saat Ini</th>
+    <th>Selisih KM</th>
+    <th>Keterangan</th>
+</tr>
+</thead>
 
     <tbody>
 
@@ -545,7 +572,10 @@ body {
                     ' -'
                 );
 
-                if ($tujuan === '') {
+                if ($r['tujuan_tipe'] === 'KENDARAAN' && trim((string)($r['driver_laporan'] ?? '')) !== '') {
+                $tujuan .= ' / ' . $r['driver_laporan'];
+            }
+            if ($tujuan === '') {
                     $tujuan = '-';
                 }
             }
@@ -596,6 +626,12 @@ body {
             <?= h($tujuan) ?>
         </td>
 
+        <td><?= h($r['no_referensi'] ?: '-') ?></td>
+        <td class="center"><?= $r['tujuan_tipe'] === 'KENDARAAN' ? h(oliReportDate($r['terakhir_ganti_oli'])) : '-' ?></td>
+        <td class="right"><?= $r['tujuan_tipe'] === 'KENDARAAN' ? h(oliReportKm($r['km_sebelumnya'])) : '-' ?></td>
+        <td class="center"><?= $r['tujuan_tipe'] === 'KENDARAAN' ? h(oliReportDate($r['ganti_oli_baru'])) : '-' ?></td>
+        <td class="right"><?= $r['tujuan_tipe'] === 'KENDARAAN' ? h(oliReportKm($r['km_saat_ini'])) : '-' ?></td>
+        <td class="right"><?= $r['tujuan_tipe'] === 'KENDARAAN' ? h(oliReportKm($r['selisih_km'])) : '-' ?></td>
         <td>
             <?= h($r['keterangan'] ?: '-') ?>
         </td>
@@ -609,7 +645,7 @@ body {
     ?>
 
     <tr>
-        <td colspan="8" class="center">
+        <td colspan="14" class="center">
             Tidak ada transaksi untuk filter yang dipilih.
         </td>
     </tr>

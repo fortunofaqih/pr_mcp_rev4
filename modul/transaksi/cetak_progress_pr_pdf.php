@@ -358,7 +358,7 @@ $judul_tipe = ($tipe === 'ALL') ? 'SEMUA TIPE PR' : $tipe;
                     <th>Tanggal PR</th>
                     <th>Pembeli</th>
                     <th>Jml Item Req.</th>
-                    <th>Item Blm Terbeli</th>
+                    <th>Item Blm Terbayar</th>
                     <?php if ($ada_prb): ?><th>Nama Supplier</th><?php endif; ?>
                 </tr>
             </thead>

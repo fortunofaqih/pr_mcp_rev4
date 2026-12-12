@@ -82,6 +82,23 @@ try {
         throw new DomainException('Nominal pelunasan tidak mencukupi.');
     }
 
+    // Paket 3: semua pembayaran PRB ban wajib lolos validasi operasional.
+    // Header pembayaran sudah terkunci; Paket 2 memakai urutan lock yang sama.
+    $ban = ['total'=>0, 'ids'=>[], 'ready'=>true, 'issues'=>[]];
+    $cekBan = prbFinanceQuery($koneksi, "SELECT id_detail FROM tr_request_detail
+        WHERE id_request=$id AND is_ban=1 AND COALESCE(status_item,'') <> 'REJECTED' FOR UPDATE");
+    if (mysqli_num_rows($cekBan) > 0) {
+        if (!is_file(__DIR__ . '/prb_ban_finance_common.php') ||
+            !is_file(__DIR__ . '/../ban/ban_luar_operasional_common.php')) {
+            throw new DomainException('File pendukung validasi ban luar belum lengkap. Hubungi administrator.');
+        }
+        require_once __DIR__ . '/prb_ban_finance_common.php';
+        $ban = prbBanFinanceStatus($koneksi, $id, true);
+    }
+    if (!$ban['ready']) {
+        throw new DomainException('Kelengkapan ban luar belum terpenuhi. ' . implode('; ', $ban['issues']));
+    }
+
     $jumlahBarisBaru = 0;
     $idUserBeli = null;
     if ($lunas) {
@@ -135,7 +152,7 @@ try {
         // Baris lama tanpa tautan detail tidak bisa dipasangkan otomatis tanpa risiko duplikat.
         $lama = prbFinanceQuery($koneksi, "SELECT p.id_pembelian
             FROM tr_request r
-            JOIN pembelian p ON p.id_request=r.id_request OR p.no_request=r.no_request
+            JOIN pembelian p ON p.id_request=r.id_request OR p.no_request COLLATE utf8mb4_general_ci=r.no_request COLLATE utf8mb4_general_ci
             LEFT JOIN tr_request_detail d ON d.id_detail=p.id_request_detail AND d.id_request=r.id_request
             WHERE r.id_request=$id AND d.id_detail IS NULL LIMIT 1");
         if (mysqli_fetch_assoc($lama)) {
@@ -171,10 +188,18 @@ try {
             LEFT JOIN master_barang mb ON mb.id_barang=d.id_barang
             LEFT JOIN master_mobil mm ON mm.id_mobil=d.id_mobil
             LEFT JOIN pembelian p ON p.id_request_detail=d.id_detail
-                AND (p.id_request=r.id_request OR p.no_request=r.no_request)
+                AND (p.id_request=r.id_request OR p.no_request COLLATE utf8mb4_general_ci=r.no_request COLLATE utf8mb4_general_ci)
             WHERE r.id_request=$id AND COALESCE(d.status_item, '') <> 'REJECTED'
               AND p.id_pembelian IS NULL");
         $jumlahBarisBaru = mysqli_affected_rows($koneksi);
+
+        // Paket 3: hanya sinkronisasi flag; jangan INSERT stok lagi.
+        if ($ban['total'] > 0) {
+            $banIds = implode(',', $ban['ids']);
+            prbFinanceQuery($koneksi, "UPDATE pembelian
+                SET is_masuk_stok_ban=1
+                WHERE id_request=$id AND id_request_detail IN ($banIds)");
+        }
 
         // ── REVISI: Tutup PO saat lunas ──────────────────────────
         // Semua PO pada request ini yang masih OPEN ditutup (termasuk PO lama

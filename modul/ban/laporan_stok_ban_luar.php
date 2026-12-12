@@ -67,22 +67,52 @@ $filter_dari  = $_GET['dari']  ?? date('Y-m-01');
 $filter_sampai = $_GET['sampai'] ?? date('Y-m-d');
 $filter_tipe   = $_GET['tipe']   ?? '';
 
-$where_tgl  = "WHERE tgl_transaksi BETWEEN '$filter_dari' AND '$filter_sampai'";
-$where_tipe = $filter_tipe ? " AND tipe_transaksi = '$filter_tipe'" : '';
+function banReportValidDate($value) {
+    if (!is_string($value)) return false;
+    $date = DateTimeImmutable::createFromFormat('!Y-m-d', $value);
+    return $date !== false && $date->format('Y-m-d') === $value && $value !== '0000-00-00';
+}
+if (!banReportValidDate($filter_dari)) $filter_dari = date('Y-m-01');
+if (!banReportValidDate($filter_sampai)) $filter_sampai = date('Y-m-d');
+if (!in_array($filter_tipe, ['', 'MASUK', 'KELUAR'], true)) $filter_tipe = '';
+$where_tgl = "WHERE s.tgl_transaksi BETWEEN '$filter_dari' AND '$filter_sampai'";
+$where_tipe = $filter_tipe ? " AND s.tipe_transaksi = '$filter_tipe'" : '';
 
 // ═══════════════════════════════════════════════════════════════
-// QUERY LAPORAN LOG - PERBAIKAN COLLATION
+// QUERY LAPORAN LOG - dengan info dari tabel pembelian
 // ═══════════════════════════════════════════════════════════════
 $sql_log = "
-    SELECT s.*, m.plat_nomor AS plat_mobil, m.driver_tetap, m.jenis_kendaraan, m.merk_tipe,
-           (SELECT tgl_terakhir_beli 
-            FROM tr_request_detail 
-            WHERE nama_barang_manual COLLATE utf8mb4_general_ci = s.nama_barang 
-              AND tgl_terakhir_beli IS NOT NULL 
-            ORDER BY tgl_terakhir_beli DESC 
-            LIMIT 1) AS tgl_terakhir_beli
+    SELECT s.*, m.plat_nomor AS plat_mobil, m.driver_tetap,
+           m.jenis_kendaraan, m.merk_tipe,
+           CASE WHEN r.id_request IS NOT NULL THEN d.id_detail END AS detail_terkait,
+           CASE WHEN r.id_request IS NOT NULL THEN d.tgl_terakhir_beli END AS tgl_terakhir_beli,
+           CASE WHEN r.id_request IS NOT NULL THEN d.status_pasang END AS status_pasang,
+           CASE WHEN r.id_request IS NOT NULL THEN d.tgl_pasang END AS tgl_pasang,
+           p.id_pembelian AS realisasi_id,
+           p.tgl_beli_barang AS tgl_beli_aktual,
+           COALESCE(NULLIF(TRIM(p.supplier), ''), ms.nama_supplier) AS supplier_terakhir
     FROM stok_ban_luar s
-    LEFT JOIN master_mobil m ON s.id_mobil = m.id_mobil
+    LEFT JOIN pembelian legacy ON s.tipe_transaksi='MASUK'
+        AND s.id_detail IS NULL AND legacy.id_pembelian=s.id_pembelian
+        AND legacy.no_request COLLATE utf8mb4_general_ci = s.no_request COLLATE utf8mb4_general_ci
+        AND (COALESCE(s.id_mobil,0)=0 OR legacy.id_mobil=s.id_mobil)
+    LEFT JOIN tr_request_detail d ON s.tipe_transaksi='MASUK' AND d.is_ban=1
+        AND d.id_detail=COALESCE(s.id_detail,legacy.id_request_detail)
+        AND (COALESCE(s.id_mobil,0)=0 OR d.id_mobil=s.id_mobil)
+    LEFT JOIN tr_request r ON r.id_request=d.id_request
+        AND (s.no_request IS NULL OR r.no_request COLLATE utf8mb4_general_ci = s.no_request COLLATE utf8mb4_general_ci)
+    LEFT JOIN pembelian p ON p.id_pembelian=(
+        SELECT px.id_pembelian FROM pembelian px
+        WHERE px.id_request_detail=d.id_detail AND px.id_request=r.id_request
+        ORDER BY px.id_pembelian DESC LIMIT 1
+    )
+    LEFT JOIN tr_purchase_order po ON po.id_po=(
+        SELECT pp.id_po FROM tr_purchase_order pp
+        WHERE pp.id_request=r.id_request AND pp.status_po<>'BATAL'
+        ORDER BY pp.id_po DESC LIMIT 1
+    )
+    LEFT JOIN master_supplier ms ON ms.id_supplier=po.id_supplier
+    LEFT JOIN master_mobil m ON m.id_mobil=s.id_mobil
     $where_tgl $where_tipe
     ORDER BY s.tgl_transaksi DESC, s.id_stok DESC
 ";
@@ -109,24 +139,18 @@ $total_keluar = $row_stat['total_keluar'] ?? 0;
 $stok_akhir   = $total_masuk - $total_keluar;
 
 // ═══════════════════════════════════════════════════════════════
-// REKAP STOK PER NAMA BARANG - PERBAIKAN COLLATION
+// REKAP STOK PER NAMA BARANG - dengan info dari tabel pembelian
 // ═══════════════════════════════════════════════════════════════
 $sql_per_nama = "
     SELECT
-        nama_barang,
-        COALESCE(SUM(CASE WHEN tipe_transaksi='MASUK'  THEN qty ELSE 0 END), 0) AS s_masuk,
-        COALESCE(SUM(CASE WHEN tipe_transaksi='KELUAR' THEN qty ELSE 0 END), 0) AS s_keluar,
-        COALESCE(SUM(CASE WHEN tipe_transaksi='MASUK'  THEN qty ELSE 0 END), 0) -
-        COALESCE(SUM(CASE WHEN tipe_transaksi='KELUAR' THEN qty ELSE 0 END), 0) AS s_akhir,
-        (SELECT tgl_terakhir_beli 
-         FROM tr_request_detail 
-         WHERE nama_barang_manual COLLATE utf8mb4_general_ci = s.nama_barang 
-           AND tgl_terakhir_beli IS NOT NULL 
-         ORDER BY tgl_terakhir_beli DESC 
-         LIMIT 1) AS tgl_terakhir_beli
+        s.nama_barang,
+        COALESCE(SUM(CASE WHEN s.tipe_transaksi='MASUK'  THEN s.qty ELSE 0 END), 0) AS s_masuk,
+        COALESCE(SUM(CASE WHEN s.tipe_transaksi='KELUAR' THEN s.qty ELSE 0 END), 0) AS s_keluar,
+        COALESCE(SUM(CASE WHEN s.tipe_transaksi='MASUK'  THEN s.qty ELSE 0 END), 0) -
+        COALESCE(SUM(CASE WHEN s.tipe_transaksi='KELUAR' THEN s.qty ELSE 0 END), 0) AS s_akhir
     FROM stok_ban_luar s
-    GROUP BY nama_barang
-    ORDER BY nama_barang ASC
+    GROUP BY s.nama_barang
+    ORDER BY s.nama_barang ASC
 ";
 $res_per_nama  = mysqli_query($koneksi, $sql_per_nama);
 $list_per_nama = [];
@@ -135,7 +159,7 @@ while ($r = mysqli_fetch_assoc($res_per_nama)) {
 }
 mysqli_free_result($res_per_nama);
 
-// Hitung selisih hari untuk highlight
+// Fungsi helper untuk styling tanggal
 function getTglClass($tgl) {
     if (empty($tgl)) return 'tgl-badge';
     $diff_days = (strtotime(date('Y-m-d')) - strtotime($tgl)) / (60 * 60 * 24);
@@ -156,6 +180,16 @@ function getTglLabel($tgl) {
         return '<span class="badge bg-warning text-dark ms-1" style="font-size:0.55rem;">>3BLN</span>';
     }
     return '';
+}
+
+// Estimasi umur ban: tanggal pemasangan baru dikurangi tanggal beli ban lama.
+function hitungUmurBan($tgl_tb, $tgl_pasang, $status_pasang) {
+    if (!banReportValidDate($tgl_tb)) return ['hari'=>'Belum ada riwayat', 'warna'=>'text-muted'];
+    if ($status_pasang !== 'TERPASANG') return ['hari'=>'Belum pasang', 'warna'=>'text-muted'];
+    if (!banReportValidDate($tgl_pasang) || $tgl_pasang < $tgl_tb || $tgl_pasang > date('Y-m-d'))
+        return ['hari'=>'Periksa tanggal', 'warna'=>'text-danger'];
+    $days = (new DateTimeImmutable($tgl_tb))->diff(new DateTimeImmutable($tgl_pasang))->days;
+    return ['hari'=>$days . ' hari', 'warna'=>''];
 }
 ?>
 <!DOCTYPE html>
@@ -232,6 +266,33 @@ function getTglLabel($tgl) {
             color: #991b1b;
         }
 
+        /* Style untuk tanggal beli aktual */
+        .tgl-beli-aktual {
+            background: #d1fae5;
+            padding: 2px 10px;
+            border-radius: 15px;
+            font-size: 0.7rem;
+            font-weight: 600;
+            color: #065f46;
+            white-space: nowrap;
+            display: inline-block;
+        }
+        .tgl-beli-aktual i {
+            margin-right: 4px;
+        }
+
+        /* Supplier badge */
+        .supplier-badge {
+            background: #e0f2fe;
+            padding: 2px 10px;
+            border-radius: 15px;
+            font-size: 0.7rem;
+            font-weight: 600;
+            color: #0369a1;
+            white-space: nowrap;
+            display: inline-block;
+        }
+
         /* Modal */
         .modal-header-keluar { background: linear-gradient(135deg,#dc3545,#8b0000); color:#fff; border-radius:12px 12px 0 0; }
         .modal-content { border-radius: 14px; border: none; }
@@ -245,6 +306,17 @@ function getTglLabel($tgl) {
             transition: opacity 0.2s; white-space: nowrap;
         }
         .btn-keluar-stok:hover { opacity: 0.85; color:#fff; }
+
+        /* Responsive */
+        @media (max-width: 768px) {
+            .table-responsive {
+                font-size: 0.7rem;
+            }
+            .tgl-badge, .tgl-beli-aktual, .supplier-badge {
+                font-size: 0.6rem;
+                padding: 1px 6px;
+            }
+        }
     </style>
 </head>
 <body>
@@ -332,7 +404,7 @@ function getTglLabel($tgl) {
     <div class="row g-3 mb-4">
 
         <!-- ═══ REKAP STOK PER NAMA BARANG ═══ -->
-        <div class="col-md-6">
+        <div class="col-lg-7 col-md-12">
             <div class="rekap-card card h-100">
                 <div class="card-body">
                     <div class="d-flex justify-content-between align-items-center mb-3">
@@ -344,7 +416,7 @@ function getTglLabel($tgl) {
                             <i class="fas fa-arrow-up me-1"></i> KELUAR STOK
                         </button>
                     </div>
-                    <div class="table-responsive" style="max-height:350px; overflow-y:auto;">
+                    <div class="table-responsive" style="max-height:400px; overflow-y:auto;">
                         <table class="table table-bordered table-hover table-sm align-middle">
                             <thead class="sticky-top">
                                 <tr>
@@ -352,12 +424,12 @@ function getTglLabel($tgl) {
                                     <th class="text-center">Masuk</th>
                                     <th class="text-center">Keluar</th>
                                     <th class="text-center">Stok</th>
-                                    <th class="text-center">Tgl Terakhir Beli</th>
+
                                 </tr>
                             </thead>
                             <tbody class="small">
                             <?php if (empty($list_per_nama)): ?>
-                                <tr><td colspan="5" class="text-center text-muted py-4">
+                                <tr><td colspan="4" class="text-center text-muted py-4">
                                     <i class="fas fa-inbox fa-2x mb-2 d-block"></i>Belum ada data stok ban.
                                 </td></tr>
                             <?php else: ?>
@@ -365,9 +437,6 @@ function getTglLabel($tgl) {
                                     $cls_stok = 'stok-ok';
                                     if ($n['s_akhir'] <= 0)    $cls_stok = 'stok-kosong';
                                     elseif ($n['s_akhir'] <= 3) $cls_stok = 'stok-tipis';
-                                    
-                                    $tgl_class = getTglClass($n['tgl_terakhir_beli'] ?? null);
-                                    $tgl_label = getTglLabel($n['tgl_terakhir_beli'] ?? null);
                                 ?>
                                 <tr>
                                     <td class="fw-bold text-uppercase" style="font-size:0.75rem;">
@@ -387,17 +456,6 @@ function getTglLabel($tgl) {
                                             <span class="d-block badge bg-warning text-dark" style="font-size:0.6rem;">TIPIS</span>
                                         <?php endif; ?>
                                     </td>
-                                    <td class="text-center">
-                                        <?php if (!empty($n['tgl_terakhir_beli'])): ?>
-                                            <span class="<?= $tgl_class ?>">
-                                                <i class="fas fa-calendar-alt me-1"></i>
-                                                <?= date('d/m/Y', strtotime($n['tgl_terakhir_beli'])) ?>
-                                                <?= $tgl_label ?>
-                                            </span>
-                                        <?php else: ?>
-                                            <span style="color:var(--slate);font-size:0.7rem;">—</span>
-                                        <?php endif; ?>
-                                    </td>
                                 </tr>
                                 <?php endforeach; ?>
                             <?php endif; ?>
@@ -409,26 +467,18 @@ function getTglLabel($tgl) {
         </div>
 
         <!-- ═══ FILTER LOG ═══ -->
-        <div class="col-md-6 d-flex flex-column">
+        <div class="col-lg-5 col-md-12 d-flex flex-column">
             <div class="filter-bar mb-0 flex-shrink-0">
                 <form method="GET" action="laporan_stok_ban_luar.php" class="row g-2 align-items-end">
-                    <div class="col-md-4">
+                    <div class="col-md-5">
                         <label class="form-label mb-1 small fw-bold">Dari Tanggal</label>
                         <input type="date" name="dari" class="form-control form-control-sm"
                                value="<?= htmlspecialchars($filter_dari) ?>">
                     </div>
-                    <div class="col-md-4">
+                    <div class="col-md-5">
                         <label class="form-label mb-1 small fw-bold">Sampai Tanggal</label>
                         <input type="date" name="sampai" class="form-control form-control-sm"
                                value="<?= htmlspecialchars($filter_sampai) ?>">
-                    </div>
-                    <div class="col-md-2">
-                        <label class="form-label mb-1 small fw-bold">Tipe</label>
-                        <select name="tipe" class="form-select form-select-sm">
-                            <option value="">Semua</option>
-                            <option value="MASUK"  <?= $filter_tipe === 'MASUK'  ? 'selected' : '' ?>>MASUK</option>
-                            <option value="KELUAR" <?= $filter_tipe === 'KELUAR' ? 'selected' : '' ?>>KELUAR</option>
-                        </select>
                     </div>
                     <div class="col-md-2">
                         <button type="submit" class="btn btn-primary btn-sm w-100">
@@ -465,6 +515,20 @@ function getTglLabel($tgl) {
                     </div>
                 </div>
             </div>
+
+            <!-- Info tambahan -->
+            <div class="mt-2">
+                <div class="card border-0 shadow-sm" style="border-radius:10px; background:#f8f9fa;">
+                    <div class="card-body py-2 px-3">
+                        <div class="small text-muted">
+                            <i class="fas fa-info-circle me-1"></i>
+                            Umur ban adalah estimasi dari Tgl TB sampai Tgl Pasang ban baru.
+                            Riwayat ditampilkan per detail PRB, bukan per jenis ban.
+                            Tgl Beli mengikuti realisasi Finance.
+                        </div>
+                    </div>
+                </div>
+            </div>
         </div>
     </div>
 
@@ -487,45 +551,34 @@ function getTglLabel($tgl) {
                 <table id="tabelLog" class="table table-hover table-bordered align-middle w-100">
                     <thead>
                         <tr>
-                            <th width="4%">No</th>
+                            <th width="3%">No</th>
                             <th>Tgl Transaksi</th>
                             <th class="text-center">Tipe</th>
                             <th>No. PR</th>
                             <th>Nama Ban</th>
-                            <th class="text-center">Tgl Terakhir Beli</th>
+                            <th class="text-center">Terakhir Beli (TB)</th>
+                            <th class="text-center">Tgl Bayar</th>
+                            <th class="text-center">Tgl Pasang</th>
+                            <th class="text-center">Umur Ban (Hari)</th>
+                            <th>Supplier</th>
                             <th class="text-center">Qty</th>
                             <th>Plat / Kendaraan</th>
                             <th>Driver</th>
-                            <th>Alasan Keluar</th>
+                            <th>Alasan</th>
                             <th>Keterangan</th>
                             <th>Input Oleh</th>
                         </tr>
                     </thead>
                     <tbody class="small">
-                    <?php if (empty($list_log)): ?>
-                        <tr>
-                            <td></td>
-                            <td></td>
-                            <td></td>
-                            <td></td>
-                            <td></td>
-                            <td class="text-center text-muted py-5" colspan="2">
-                                <i class="fas fa-inbox fa-2x mb-2 d-block"></i>
-                                Tidak ada data transaksi pada periode yang dipilih.
-                            </td>
-                            <td></td>
-                            <td></td>
-                            <td></td>
-                            <td></td>
-                            <td></td>
-                        </tr>
-                    <?php else: ?>
+                    <?php if (!empty($list_log)): ?>
                         <?php $no = 1; foreach ($list_log as $l):
                             $tr_cls = ($l['tipe_transaksi'] === 'MASUK') ? 'tr-masuk' : 'tr-keluar';
                             $plat_tampil = $l['plat_nomor'] ?: $l['plat_mobil'] ?: '';
                             $driver_tampil = $l['driver'] ?: $l['driver_tetap'] ?: '-';
                             $tgl_class = getTglClass($l['tgl_terakhir_beli'] ?? null);
                             $tgl_label = getTglLabel($l['tgl_terakhir_beli'] ?? null);
+                            $ada_detail = !empty($l['detail_terkait']);
+                            $selisih = $ada_detail ? hitungUmurBan($l['tgl_terakhir_beli'], $l['tgl_pasang'], $l['status_pasang']) : ['hari'=>'—', 'warna'=>'text-muted'];
                         ?>
                         <tr class="<?= $tr_cls ?>">
                             <td class="text-center text-muted"><?= $no++ ?></td>
@@ -544,11 +597,41 @@ function getTglLabel($tgl) {
                             </td>
                             <td class="fw-bold text-uppercase"><?= htmlspecialchars($l['nama_barang']) ?></td>
                             <td class="text-center">
-                                <?php if (!empty($l['tgl_terakhir_beli'])): ?>
+                                <?php if ($ada_detail && banReportValidDate($l['tgl_terakhir_beli'])): ?>
                                     <span class="<?= $tgl_class ?>">
                                         <i class="fas fa-calendar-alt me-1"></i>
                                         <?= date('d/m/Y', strtotime($l['tgl_terakhir_beli'])) ?>
                                         <?= $tgl_label ?>
+                                    </span>
+                                <?php else: ?>
+                                    <span class="text-muted"><?= $ada_detail ? 'Belum ada riwayat' : ($l['tipe_transaksi'] === 'MASUK' ? 'Relasi tidak tersedia' : '—') ?></span>
+                                <?php endif; ?>
+                            </td>
+                            <td class="text-center">
+                                <?php if ($ada_detail && banReportValidDate($l['tgl_beli_aktual'])): ?>
+                                    <span class="tgl-beli-aktual">
+                                        <i class="fas fa-shopping-cart me-1"></i>
+                                        <?= date('d/m/Y', strtotime($l['tgl_beli_aktual'])) ?>
+                                    </span>
+                                <?php else: ?>
+                                    <span class="text-muted"><?= $ada_detail ? 'Belum realisasi' : '—' ?></span>
+                                <?php endif; ?>
+                            </td>
+                            <td class="text-center">
+                                <?php if ($ada_detail && $l['status_pasang'] === 'TERPASANG' && banReportValidDate($l['tgl_pasang'])): ?>
+                                    <?= date('d/m/Y', strtotime($l['tgl_pasang'])) ?>
+                                <?php else: ?>
+                                    <span class="text-muted"><?= !$ada_detail ? '—' : ($l['status_pasang'] === 'TERPASANG' ? 'Periksa tanggal' : 'Belum pasang') ?></span>
+                                <?php endif; ?>
+                            </td>
+                            <td class="text-center fw-bold <?= $selisih['warna'] ?>">
+                                <?= $selisih['hari'] ?>
+                            </td>
+                            <td>
+                                <?php if (!empty($l['supplier_terakhir'])): ?>
+                                    <span class="supplier-badge">
+                                        <i class="fas fa-building me-1"></i>
+                                        <?= htmlspecialchars($l['supplier_terakhir']) ?>
                                     </span>
                                 <?php else: ?>
                                     <span style="color:var(--slate);font-size:0.7rem;">—</span>
@@ -574,7 +657,7 @@ function getTglLabel($tgl) {
                                     <span class="text-muted">-</span>
                                 <?php endif; ?>
                             </td>
-                            <td class="text-muted" style="max-width:180px; white-space:normal;">
+                            <td class="text-muted" style="max-width:150px; white-space:normal;">
                                 <?= htmlspecialchars($l['keterangan'] ?: '-') ?>
                             </td>
                             <td>
@@ -686,9 +769,11 @@ $(document).ready(function () {
     // ── DataTable ──────────────────────────────────────────────
     $('#tabelLog').DataTable({
         pageLength : 25,
-        language   : { url: '//cdn.datatables.net/plug-ins/1.10.24/i18n/Indonesian.json' },
+        language   : { url: '//cdn.datatables.net/plug-ins/1.10.24/i18n/Indonesian.json', emptyTable: 'Tidak ada data transaksi pada periode yang dipilih.' },
         order      : [[1, 'desc']],
-        columnDefs : [{ orderable: false, targets: [0, 2, 8, 9, 10] }]
+        columnDefs : [{ orderable: false, targets: [0, 2, 9, 10, 11, 12, 13, 14] }],
+        scrollX    : true,
+        autoWidth  : false
     });
 
     // ── Info stok saat pilih nama ban ────────────────────────

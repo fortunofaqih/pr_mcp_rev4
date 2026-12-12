@@ -7,6 +7,7 @@ session_start();
 require_once __DIR__ . '/../../config/koneksi.php';
 require_once __DIR__ . '/../../auth/check_session.php';
 require_once __DIR__ . '/oli_helper.php';
+require_once __DIR__ . '/oli_kendaraan_helper.php';
 
 if (($_SESSION['status'] ?? '') !== 'login') {
     header("location:../../login.php?pesan=belum_login");
@@ -221,6 +222,13 @@ if (isset($_POST['update_transaksi'])) {
         }
     }
 
+    try {
+        $km = oli_km_fields($koneksi, $jenisMutasi, $tujuanTipe, $tanggal, $existing);
+    } catch (InvalidArgumentException $e) {
+        $_SESSION['error'] = $e->getMessage();
+        header("Location: master_oli.php"); exit;
+    }
+
     $stmt = $koneksi->prepare("
         UPDATE riwayat_oli
         SET
@@ -232,6 +240,14 @@ if (isset($_POST['update_transaksi'])) {
             no_referensi = ?,
             tujuan_tipe = ?,
             tujuan_nama = ?,
+            id_mobil = ?,
+            driver_tetap = ?,
+            terakhir_ganti_oli = ?,
+            km_sebelumnya = ?,
+            ganti_oli_baru = ?,
+            km_saat_ini = ?,
+            selisih_km = ?,
+
             keterangan = ?,
             updated_by = ?,
             updated_at = NOW()
@@ -240,7 +256,7 @@ if (isset($_POST['update_transaksi'])) {
     ");
 
     $stmt->bind_param(
-        "isssdsssssi",
+        "isssdsssissisiissi",
         $idOli,
         $tanggal,
         $jenisMutasi,
@@ -249,6 +265,13 @@ if (isset($_POST['update_transaksi'])) {
         $noRef,
         $tujuanTipe,
         $tujuanNama,
+        $km['id_mobil'],
+        $km['driver_tetap'],
+        $km['terakhir_ganti_oli'],
+        $km['km_sebelumnya'],
+        $km['ganti_oli_baru'],
+        $km['km_saat_ini'],
+        $km['selisih_km'],
         $ket,
         $user,
         $idRiwayat
@@ -397,9 +420,12 @@ $mesinOli = [];
 $q = $koneksi->query("SELECT id, id_mesin, name FROM master_mesin WHERE active = 1 ORDER BY id_mesin, name");
 while ($m = $q->fetch_assoc()) $mesinOli[] = ['id'=>(int)$m['id'], 'nama'=>$m['id_mesin'].' - '.$m['name'], 'label'=>$m['id_mesin'].' - '.$m['name']];
 $mobilOli = [];
-$q = $koneksi->query("SELECT id_mobil, plat_nomor, jenis_kendaraan, merk_tipe FROM master_mobil WHERE status_aktif = 'AKTIF' ORDER BY plat_nomor");
-while ($m = $q->fetch_assoc()) $mobilOli[] = ['id'=>(int)$m['id_mobil'], 'nama'=>$m['plat_nomor'], 'label'=>implode(' - ', array_filter([$m['plat_nomor'], $m['jenis_kendaraan'], $m['merk_tipe']]))];
+$q = $koneksi->query("SELECT id_mobil, plat_nomor, jenis_kendaraan, merk_tipe, driver_tetap FROM master_mobil WHERE status_aktif = 'AKTIF' ORDER BY plat_nomor");
+while ($m = $q->fetch_assoc()) $mobilOli[] = ['id'=>(int)$m['id_mobil'], 'nama'=>$m['plat_nomor'], 'driver'=>$m['driver_tetap'], 'label'=>implode(' - ', array_filter([$m['plat_nomor'], $m['jenis_kendaraan'], $m['merk_tipe'], $m['driver_tetap']]))];
 
+$driverByPlate = [];
+$qDriver = $koneksi->query("SELECT plat_nomor, MAX(driver_tetap) AS driver FROM master_mobil GROUP BY plat_nomor HAVING COUNT(*)=1");
+while ($d = $qDriver->fetch_assoc()) $driverByPlate[$d['plat_nomor']] = $d['driver'] ? $d['driver'] : '-';
 $totalStok = 0;
 
 while ($row = $resMaster->fetch_assoc()) {
@@ -863,7 +889,7 @@ body {
                     <th>Masuk</th>
                     <th>Keluar</th>
                     <th>Tujuan</th>
-                    <th>Referensi</th>
+                    <th>Referensi</th><th>Terakhir Ganti Oli</th><th>KM Sebelumnya</th><th>Ganti Oli Baru</th><th>KM Saat Ini</th><th>Selisih KM</th>
                     <th>Keterangan</th>
                     <th>User</th>
                     <th>Aksi</th>
@@ -916,7 +942,7 @@ body {
                                 <?php if ($r['jenis_mutasi'] === 'PEMAKAIAN'): ?>
                                     <?= h($r['tujuan_tipe'] ?: '-') ?>
                                     <br>
-                                    <small><?= h($r['tujuan_nama'] ?: '-') ?></small>
+                                    <small><?= h($r['tujuan_nama'] ?: '-') ?></small><?php if ($r['tujuan_tipe']==='KENDARAAN'): ?><br><small><?= h($r['driver_tetap'] ?? ($driverByPlate[$r['tujuan_nama']] ?? '-')) ?></small><?php endif; ?>
                                 <?php else: ?>
                                     -
                                 <?php endif; ?>
@@ -926,6 +952,11 @@ body {
                                 <?= h($r['no_referensi'] ?: '-') ?>
                             </td>
 
+                            <td><?= $r['tujuan_tipe']==='KENDARAAN' && $r['terakhir_ganti_oli']!==null ? date('d/m/Y', strtotime($r['terakhir_ganti_oli'])) : '-' ?></td>
+                            <td><?= $r['tujuan_tipe']==='KENDARAAN' && $r['km_sebelumnya']!==null ? number_format((int)$r['km_sebelumnya'],0,',','.') : '-' ?></td>
+                            <td><?= $r['tujuan_tipe']==='KENDARAAN' && $r['ganti_oli_baru']!==null ? date('d/m/Y', strtotime($r['ganti_oli_baru'])) : '-' ?></td>
+                            <td><?= $r['tujuan_tipe']==='KENDARAAN' && $r['km_saat_ini']!==null ? number_format((int)$r['km_saat_ini'],0,',','.') : '-' ?></td>
+                            <td><?= $r['tujuan_tipe']==='KENDARAAN' && $r['selisih_km']!==null ? number_format((int)$r['selisih_km'],0,',','.') : '-' ?></td>
                             <td>
                                 <?= h($r['keterangan'] ?: '-') ?>
                             </td>
@@ -1140,10 +1171,11 @@ body {
                                                 </div>
                                                 <div class="col-md-6 editTujuanWrap">
                                                     <label class="fw-bold editTujuanLabel">Nama Tujuan</label>
-                                                    <select name="tujuan_id" class="form-select editTujuanMaster" data-tipe-lama="<?= h($r['tujuan_tipe']) ?>" data-nama-lama="<?= h($r['tujuan_nama']) ?>" disabled></select>
+                                                    <select name="tujuan_id" class="form-select editTujuanMaster" data-id-lama="<?= (int)($r['id_mobil'] ?? 0) ?>" data-driver-lama="<?= h($r['driver_tetap'] ?? '') ?>" data-tipe-lama="<?= h($r['tujuan_tipe']) ?>" data-nama-lama="<?= h($r['tujuan_nama']) ?>" disabled></select>
                                                     <input name="tujuan_nama" class="form-control editTujuanManual" value="<?= $r['tujuan_tipe'] === 'LAINNYA' ? h($r['tujuan_nama']) : '' ?>" disabled hidden>
                                                 </div>
 
+<div class="col-12 oliKmPanel" hidden><div class="border rounded p-3"><div class="row g-3"><div class="col-md-6"><input class="form-control oliDriver" aria-label="Nama pengemudi" readonly></div><div class="col-md-6"><label class="fw-bold">Terakhir Ganti Oli</label><input type="date" name="terakhir_ganti_oli" class="form-control" value="<?= h($r['terakhir_ganti_oli'] ?? '') ?>"></div><div class="col-md-6"><label class="fw-bold">KM Sebelumnya</label><input type="number" name="km_sebelumnya" class="form-control" min="0" step="1" max="2147483647" value="<?= h($r['km_sebelumnya'] ?? '') ?>"></div><div class="col-md-6"><label class="fw-bold">Ganti Oli Baru</label><input type="date" name="ganti_oli_baru" class="form-control" value="<?= h($r['ganti_oli_baru'] ?? '') ?>"></div><div class="col-md-6"><label class="fw-bold">KM Saat Ini</label><input type="number" name="km_saat_ini" class="form-control" min="0" step="1" max="2147483647" value="<?= h($r['km_saat_ini'] ?? '') ?>"></div><div class="col-md-6"><label class="fw-bold">Selisih KM</label><input type="number" name="selisih_km" class="form-control" min="0" step="1" max="2147483647" readonly value="<?= h($r['selisih_km'] ?? '') ?>"></div><div class="col-12 small text-danger oliKmError" role="status"></div></div></div></div>
                                                 <div class="col-md-6">
 
                                                     <label class="fw-bold">
@@ -1213,7 +1245,7 @@ body {
 
                     <tr>
                         <td
-                            colspan="10"
+                            colspan="15"
                             class="text-center text-muted py-4"
                         >
                             Tidak ada transaksi pada periode ini.
@@ -1267,7 +1299,7 @@ document.querySelectorAll('.modal form').forEach(form => {
             const lama = master.dataset.tipeLama === tipe.value ? master.dataset.namaLama : '';
             let cocok = false;
             data.forEach(m => {
-                const selected = !!lama && m.nama === lama;
+                const selected = tipe.value === 'KENDARAAN' && Number(master.dataset.idLama) > 0 ? master.dataset.tipeLama === tipe.value && String(m.id) === master.dataset.idLama : !!lama && m.nama === lama;
                 if (selected) cocok = true;
                 master.add(new Option(m.label, String(m.id), false, selected));
             });
@@ -1282,5 +1314,6 @@ document.querySelectorAll('.modal form').forEach(form => {
     refresh();
 });
 </script>
+<script src="oli_kendaraan.js?v=20261210-2"></script>
 </body>
 </html>
