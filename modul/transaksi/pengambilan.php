@@ -18,8 +18,8 @@ $no_permintaan = "PB-" . $bulan_sekarang . "-" . sprintf("%04s", $no_urut);
 
 // 2. Proses Simpan Multi Barang
 if(isset($_POST['simpan'])){
-    $no_req         = $_POST['no_permintaan'];
-    $tgl            = $_POST['tgl_keluar'];
+    $no_req         = mysqli_real_escape_string($koneksi, $_POST['no_permintaan']);
+    $tgl            = mysqli_real_escape_string($koneksi, $_POST['tgl_keluar']);
     $penerima       = mysqli_real_escape_string($koneksi, strtoupper($_POST['penerima']));
     
     $id_barangs      = $_POST['id_barang'] ?? [];
@@ -33,54 +33,54 @@ if(isset($_POST['simpan'])){
         exit;
     }
     
-    // --- A. CEK STOK SEMUA BARANG DULU (SATPAM INPUT BARU) ---
-    $error_stok = [];
-    foreach($id_barangs as $idx => $id_barang){
-        if(empty($id_barang)) continue;
-        $qty = (float)($qty_keluars[$idx] ?? 0);
-        if($qty <= 0) continue;
-		
-		// Tambahkan status_aktif ke dalam query
-		$res_master = mysqli_fetch_array(mysqli_query($koneksi, "SELECT nama_barang, stok_akhir, status_aktif FROM master_barang WHERE id_barang='$id_barang'"));
-		$stok_sekarang = $res_master['stok_akhir'];
-		$status_aktif = $res_master['status_aktif'];
-
-		if($status_aktif !== 'AKTIF'){
-			$error_stok[] = $res_master['nama_barang'] . " (BARANG NONAKTIF)";
-		} elseif($qty > $stok_sekarang){
-			$error_stok[] = $res_master['nama_barang'] . " (Tersedia: $stok_sekarang, Diminta: $qty)";
-		}
-        
-       
+    // Validasi akumulasi per barang, lalu kunci stok dalam transaksi yang sama.
+    $total_qty = [];
+    foreach ($id_barangs as $idx => $id_barang) {
+        if (empty($id_barang)) continue;
+        $id = filter_var($id_barang, FILTER_VALIDATE_INT);
+        $raw_qty = $qty_keluars[$idx] ?? null;
+        if (!$id || $id < 1 || !is_numeric($raw_qty) || !is_finite((float)$raw_qty) || (float)$raw_qty <= 0 || round((float)$raw_qty, 4) != (float)$raw_qty) {
+            echo "<script>alert('Barang atau qty tidak valid. Qty harus lebih dari nol dan maksimal 4 angka desimal.'); window.location='pengambilan.php';</script>";
+            exit;
+        }
+        $total_qty[$id] = ($total_qty[$id] ?? 0) + (float)$raw_qty;
     }
-    
-    if(!empty($error_stok)){
-        echo "<script>alert('Gagal! Stok tidak mencukupi untuk:\\n- ".implode("\\n- ", $error_stok)."'); window.location='pengambilan.php';</script>";
-        exit;
-    }
-    
-    // --- B. PROSES SIMPAN DENGAN TRANSACTION ---
-    mysqli_query($koneksi, "BEGIN");
-    $success = true;
-    $id_cetak = null;
-    
+    ksort($total_qty, SORT_NUMERIC);
+    try {
+        if (!mysqli_begin_transaction($koneksi)) throw new Exception('Gagal memulai transaksi.');
+        foreach ($total_qty as $id => $total) {
+            $q = mysqli_query($koneksi, "SELECT nama_barang, stok_akhir, status_aktif FROM master_barang WHERE id_barang=$id FOR UPDATE");
+            if (!$q || !($barang = mysqli_fetch_assoc($q))) {
+                throw new Exception('Data barang tidak ditemukan.');
+            }
+            if ($barang['status_aktif'] !== 'AKTIF') {
+                throw new Exception($barang['nama_barang'] . ' (BARANG NONAKTIF)');
+            }
+            if (round($total, 4) > (float)$barang['stok_akhir']) {
+                throw new Exception('Stok tidak cukup: ' . $barang['nama_barang'] . ' (Tersedia: ' . $barang['stok_akhir'] . ', Total diminta: ' . $total . ')');
+            }
+        }
+        $id_cetak = null;
     foreach($id_barangs as $idx => $id_barang){
         if(empty($id_barang)) continue;
         $qty = (float)($qty_keluars[$idx] ?? 0);
         if($qty <= 0) continue;
         
-        $plat_item  = mysqli_real_escape_string($koneksi, trim($plat_nomors[$idx] ?? ''));
+        $id_barang = (int)$id_barang;
+        if (!isset($plat_nomors[$idx]) || !is_string($plat_nomors[$idx])) {
+            throw new Exception('Unit kendaraan tidak terkirim. Pilih ulang unit atau UMUM.');
+        }
+        $plat_item  = mysqli_real_escape_string($koneksi, trim($plat_nomors[$idx]));
         // Hubungkan pengambilan stok dengan identitas permanen kendaraan.
         $id_mobil_sql = 'NULL';
         if ($plat_item !== '') {
             $q_mobil = mysqli_query($koneksi, "SELECT id_mobil FROM master_mobil WHERE plat_nomor = '$plat_item' AND status_aktif = 'AKTIF' LIMIT 2");
             if (!$q_mobil || mysqli_num_rows($q_mobil) !== 1) {
-                mysqli_query($koneksi, "ROLLBACK");
-                echo "<script>alert('Unit kendaraan tidak ditemukan atau tidak unik. Pilih ulang unit.'); window.location='pengambilan.php';</script>";
-                exit;
+                throw new Exception('Unit kendaraan tidak ditemukan atau tidak unik. Pilih ulang unit.');
             }
             $mobil_item = mysqli_fetch_assoc($q_mobil);
             $id_mobil_sql = (string)(int)$mobil_item['id_mobil'];
+            if ((int)$id_mobil_sql <= 0) throw new Exception('ID kendaraan tidak valid.');
         }
         $keperluan  = mysqli_real_escape_string($koneksi, strtoupper(trim($keperluan_items[$idx] ?? '')));
         $waktu_sekarang = date('H:i:s');
@@ -92,34 +92,32 @@ if(isset($_POST['simpan'])){
         $q_log = mysqli_query($koneksi, "INSERT INTO tr_stok_log (id_barang, tgl_log, tipe_transaksi, qty, keterangan) 
                          VALUES ('$id_barang', '$tgl_full', 'KELUAR', '$qty', '$keterangan_log')");
         
+        if (!$q_log) throw new Exception('Gagal menyimpan kartu stok.');
         $id_log_baru = mysqli_insert_id($koneksi);
 
         // 2. Insert ke bon_permintaan
         $q_bon = mysqli_query($koneksi, "INSERT INTO bon_permintaan (id_log, no_permintaan, id_barang, tgl_keluar, qty_keluar, penerima, keperluan, plat_nomor, id_mobil) 
                          VALUES ('$id_log_baru', '$no_req', '$id_barang', '$tgl', '$qty', '$penerima', '$keperluan', '$plat_item', $id_mobil_sql)");
         
+        if (!$q_bon) throw new Exception('Gagal menyimpan bon pengambilan.');
         if(is_null($id_cetak)) $id_cetak = mysqli_insert_id($koneksi); 
 
         // 3. Update stok di master_barang
         $q_stok = mysqli_query($koneksi, "UPDATE master_barang SET stok_akhir = stok_akhir - $qty WHERE id_barang='$id_barang'");
 
-        if(!$q_log || !$q_bon || !$q_stok){ 
-            $success = false; 
-            break; 
-        }
+        if (!$q_stok) throw new Exception('Gagal memperbarui stok.');
     }
     
-    if($success){
-        mysqli_query($koneksi, "COMMIT");
+        if (!mysqli_commit($koneksi)) throw new Exception('Gagal menyimpan transaksi.');
         echo "<script>
                 if(confirm('✅ Berhasil Simpan! Cetak Bukti?')){
                     window.open('cetak_permintaan.php?id=$id_cetak', '_blank');
                 }
                 window.location='pengambilan.php';
               </script>";
-    } else {
-        mysqli_query($koneksi, "ROLLBACK");
-        echo "<script>alert('❌ Gagal menyimpan.'); window.location='pengambilan.php';</script>";
+    } catch (Throwable $e) {
+        mysqli_rollback($koneksi);
+        echo "<script>alert(" . json_encode($e->getMessage(), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_INVALID_UTF8_SUBSTITUTE) . "); window.location='pengambilan.php';</script>";
     }
 }
 function formatAngka($angka) {
@@ -355,7 +353,7 @@ function formatAngka($angka) {
 										data-penerima="<?= $h['penerima'] ?>"
 										data-keperluan="<?= $h['keperluan'] ?>"
 										data-tgl="<?= date('Y-m-d', strtotime($h['tgl_keluar'])) ?>"
-										data-plat="<?= $h['plat_nomor'] ?>"
+										data-plat="<?= htmlspecialchars((string)$h['plat_nomor'], ENT_QUOTES, 'UTF-8') ?>"
 										title="Edit"> 
 									<i class="fas fa-edit"></i>
 								</button>
@@ -599,7 +597,17 @@ setTimeout(sembunyikanLoadingPengambilan, 12000);
             $('#edit_tgl').val(d.tgl);
             
             // Masukkan nilai ke select unit
-            $('#edit_plat').val(d.plat);
+            const platBon = String($(this).attr('data-plat') || '');
+            const $editPlat = $('#edit_plat');
+            $editPlat.find('option[data-historis="1"]').remove();
+            if (platBon !== '' && !$editPlat.find('option').filter(function () {
+                return this.value === platBon;
+            }).length) {
+                const opsiHistoris = new Option(platBon + ' (UNIT BON LAMA)', platBon, false, false);
+                opsiHistoris.setAttribute('data-historis', '1');
+                $editPlat.append(opsiHistoris);
+            }
+            $editPlat.val(platBon);
 
             // Re-init Select2 khusus Modal Edit agar bisa diklik
             if ($('#edit_plat').hasClass("select2-hidden-accessible")) {
