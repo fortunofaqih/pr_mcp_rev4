@@ -19,6 +19,9 @@ if (!in_array($status, $status_valid, true)) $status = 'PENDING';
 $tipe_valid = ['PR KECIL', 'PR BESAR', 'PR IT', 'ALL'];
 if (!in_array($tipe, $tipe_valid, true)) $tipe = 'ALL';
 
+// Remarks hanya untuk filter PR BESAR - PROSES.
+$tampil_remarks = ($tipe === 'PR BESAR' && $status === 'PROSES');
+
 // ================= QUERY UTAMA =================
 $where_tipe = '';
 if ($tipe !== 'ALL') {
@@ -89,6 +92,39 @@ if ($ada_prb) {
         $supplier_by_pr[$sup['id_request']] = $sup['nama_supplier'] ?: '-';
     }
     mysqli_free_result($res_supplier);
+}
+
+// Ambil status pembayaran tanpa mengubah query utama atau data transaksi.
+$remarks_by_pr = [];
+if ($tampil_remarks && !empty($rows)) {
+    $ids = implode(',', array_map('intval', array_column($rows, 'id_request')));
+    $q_remarks = mysqli_query($koneksi, "SELECT id_request, status_bayar,
+        total_tagihan, total_terbayar, verified_by, verified_at,
+        last_paid_by, last_paid_at
+        FROM tr_prb_pembayaran WHERE id_request IN ($ids)");
+    if (!$q_remarks) {
+        die('Query remarks PRB gagal: ' . mysqli_error($koneksi));
+    }
+    while ($bayar = mysqli_fetch_assoc($q_remarks)) {
+        $remarks_by_pr[$bayar['id_request']] = $bayar;
+    }
+    mysqli_free_result($q_remarks);
+}
+
+function formatRemarksPrb($b) {
+    if (!$b) return 'Belum ada data verifikasi / pembayaran';
+    $paid = (float)$b['total_terbayar'];
+    $total = (float)$b['total_tagihan'];
+    $verified = trim((string)$b['verified_by']) !== '' || !empty($b['verified_at']);
+    if ($total > 0 && $paid >= $total) return 'Barang Terbeli, Sudah Terbayar';
+    if ($paid > 0) {
+        return ($b['status_bayar'] === 'MENUNGGU_FINANCE' || $b['status_bayar'] === 'MENUNGGU_VERIFIKASI')
+            ? 'Barang Terbeli, Menunggu Pelunasan'
+            : 'Barang Terbeli, DP Terbayar';
+    }
+    if ($b['status_bayar'] === 'LUNAS') return 'Periksa data pembayaran (status LUNAS, nominal tidak sesuai)';
+    if ($verified || $b['status_bayar'] === 'MENUNGGU_FINANCE') return 'Barang Terbeli, Belum Terbayar';
+    return 'Menunggu Verifikasi Manager';
 }
 
 // ================= AMBIL ISI ITEM PER PR (satu query, JOIN ke master_barang) =================
@@ -246,6 +282,8 @@ $judul_tipe = ($tipe === 'ALL') ? 'SEMUA TIPE PR' : $tipe;
             text-align: center;
             font-size: 12px;
         }
+        .table-remarks .no-wrap { white-space: normal; overflow-wrap: anywhere; }
+        .table-remarks td { overflow-wrap: anywhere; }
         .text-center { text-align: center; }
         .text-left { text-align: left; }
         .no-wrap { white-space: nowrap; }
@@ -329,12 +367,21 @@ $judul_tipe = ($tipe === 'ALL') ? 'SEMUA TIPE PR' : $tipe;
             </tr>
         </table>
 
-        <div class="section-title">DAFTAR PR STATUS <?= htmlspecialchars($status) ?> - <?= htmlspecialchars($judul_tipe) ?></div>
+        <div class="section-title">DAFTAR PEMENUHAN REQUEST - <?= htmlspecialchars($judul_tipe) ?></div>
 
         <!-- TABEL -->
-        <table class="table-data">
+        <table class="table-data<?= $tampil_remarks ? ' table-remarks' : '' ?>">
             <colgroup>
-                <?php if ($ada_prb): ?>
+                <?php if ($tampil_remarks): ?>
+                <col style="width: 4%;">
+                <col style="width: 17%;">
+                <col style="width: 12%;">
+                <col style="width: 11%;">
+                <col style="width: 7%;">
+                <col style="width: 20%;">
+                <col style="width: 12%;">
+                <col style="width: 17%;">
+                <?php elseif ($ada_prb): ?>
                 <col style="width: 5%;">   <!-- No -->
                 <col style="width: 17%;">  <!-- No. Request -->
                 <col style="width: 12%;">  <!-- Tanggal -->
@@ -358,14 +405,15 @@ $judul_tipe = ($tipe === 'ALL') ? 'SEMUA TIPE PR' : $tipe;
                     <th>Tanggal PR</th>
                     <th>Pembeli</th>
                     <th>Jml Item Req.</th>
-                    <th>Item Blm Terbayar</th>
+                    <th>Item</th>
                     <?php if ($ada_prb): ?><th>Nama Supplier</th><?php endif; ?>
+                    <?php if ($tampil_remarks): ?><th>Remarks</th><?php endif; ?>
                 </tr>
             </thead>
             <tbody>
                 <?php if (empty($rows)): ?>
                     <tr>
-                        <td colspan="<?= $ada_prb ? 7 : 6 ?>" class="text-center" style="font-style: italic; color: #777; padding: 20px;">
+                        <td colspan="<?= $tampil_remarks ? 8 : ($ada_prb ? 7 : 6) ?>" class="text-center" style="font-style: italic; color: #777; padding: 20px;">
                             Tidak ada PR dengan status <?= htmlspecialchars($status) ?> untuk tipe <?= htmlspecialchars($judul_tipe) ?>.
                         </td>
                     </tr>
@@ -388,6 +436,14 @@ $judul_tipe = ($tipe === 'ALL') ? 'SEMUA TIPE PR' : $tipe;
                             <?= strtoupper(substr($r['no_request'], 0, 3)) === 'PRB'
                                 ? htmlspecialchars($supplier_by_pr[$r['id_request']] ?? '-')
                                 : '-' ?>
+                        </td>
+                        <?php endif; ?>
+                        <?php if ($tampil_remarks): ?>
+                        <?php $b = $remarks_by_pr[$r['id_request']] ?? null; ?>
+                        <td class="text-left" style="font-size: 11px;">
+                            <b><?= htmlspecialchars(formatRemarksPrb($b)) ?></b><br>
+                            Verified Manager by: <?= htmlspecialchars(trim((string)($b['verified_by'] ?? '')) ?: '-') ?><br>
+                            Verified Bayar by: <?= htmlspecialchars(trim((string)($b['last_paid_by'] ?? '')) ?: '-') ?>
                         </td>
                         <?php endif; ?>
                     </tr>
