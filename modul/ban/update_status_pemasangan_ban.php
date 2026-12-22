@@ -725,7 +725,7 @@ body {
                             <th width="90">Unit / Plat</th>
                             <th width="75">Qty</th>
                             <th width="130">Tgl Terakhir Beli</th>  <!-- KOLOM BARU -->
-                            <th width="140">Status Beli</th>
+                            <th width="140">Status </th>
                             <th width="160">Status Stok</th>
                             <th width="160">Status Pasang</th>
                             <th width="220">Aksi</th>

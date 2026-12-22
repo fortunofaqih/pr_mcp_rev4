@@ -30,6 +30,12 @@ if ($tipe !== 'ALL') {
     elseif ($tipe === 'PR KECIL')  $where_tipe = " AND r.no_request NOT LIKE 'PRB%' AND r.no_request NOT LIKE 'PRI%' ";
 }
 
+// Kolom tambahan hanya untuk remarks PRB - PROSES (alur REV3).
+$select_remarks = $tampil_remarks
+    ? 'r.status_approval, r.jenis_prb, r.metode_bayar_prb, r.approve_by,
+       r.approve1_by, r.approve2_by, r.approve3_by,'
+    : '';
+
 $sql = "
     SELECT
         r.id_request,
@@ -38,6 +44,7 @@ $sql = "
         r.nama_pembeli,
         r.status_request,
         r.kategori_pr,
+        {$select_remarks}
         (
             SELECT COUNT(*) FROM tr_request_detail d WHERE d.id_request = r.id_request
         ) AS jml_item
@@ -100,7 +107,7 @@ if ($tampil_remarks && !empty($rows)) {
     $ids = implode(',', array_map('intval', array_column($rows, 'id_request')));
     $q_remarks = mysqli_query($koneksi, "SELECT id_request, status_bayar,
         total_tagihan, total_terbayar, verified_by, verified_at,
-        last_paid_by, last_paid_at
+        last_paid_by, last_paid_at, gudang_verified_by, gudang_verified_at
         FROM tr_prb_pembayaran WHERE id_request IN ($ids)");
     if (!$q_remarks) {
         die('Query remarks PRB gagal: ' . mysqli_error($koneksi));
@@ -111,20 +118,96 @@ if ($tampil_remarks && !empty($rows)) {
     mysqli_free_result($q_remarks);
 }
 
-function formatRemarksPrb($b) {
-    if (!$b) return 'Belum ada data verifikasi / pembayaran';
-    $paid = (float)$b['total_terbayar'];
-    $total = (float)$b['total_tagihan'];
-    $verified = trim((string)$b['verified_by']) !== '' || !empty($b['verified_at']);
-    if ($total > 0 && $paid >= $total) return 'Barang Terbeli, Sudah Terbayar';
-    if ($paid > 0) {
-        return ($b['status_bayar'] === 'MENUNGGU_FINANCE' || $b['status_bayar'] === 'MENUNGGU_VERIFIKASI')
-            ? 'Barang Terbeli, Menunggu Pelunasan'
-            : 'Barang Terbeli, DP Terbayar';
+// Pembayaran dan penerimaan barang adalah dua hal berbeda.
+// verified_by/verified_at pada REV3 merupakan otorisasi setelah approval final,
+// bukan bukti barang sudah diterima. Gudang menggunakan gudang_verified_at.
+function formatStatusBayarPrb($b, $metode = '') {
+    if (!$b) return ['text' => 'Data pembayaran belum tersedia', 'lunas' => false];
+
+    $status = (string)($b['status_bayar'] ?? '');
+    $total = (int)round((float)($b['total_tagihan'] ?? 0) * 100);
+    $paid  = (int)round((float)($b['total_terbayar'] ?? 0) * 100);
+
+    // Jangan menyatakan lunas jika status dan nominal tidak konsisten.
+    if ($total < 0 || $paid < 0 || $paid > $total
+        || !in_array($status, ['MENUNGGU_VERIFIKASI','MENUNGGU_FINANCE','DP_TERBAYAR','LUNAS'], true)
+        || ($status === 'LUNAS' && ($total <= 0 || $paid !== $total))
+        || ($status !== 'LUNAS' && $total > 0 && $paid === $total)
+        || ($status === 'DP_TERBAYAR' && ($paid <= 0 || $paid >= $total))) {
+        return ['text' => 'Periksa data pembayaran', 'lunas' => false];
     }
-    if ($b['status_bayar'] === 'LUNAS') return 'Periksa data pembayaran (status LUNAS, nominal tidak sesuai)';
-    if ($verified || $b['status_bayar'] === 'MENUNGGU_FINANCE') return 'Barang Terbeli, Belum Terbayar';
-    return 'Menunggu Verifikasi Manager';
+
+    if ($status === 'LUNAS') {
+        return ['text' => 'Lunas', 'lunas' => true];
+    }
+    if ($paid > 0) {
+        return [
+            'text' => $status === 'DP_TERBAYAR'
+                ? 'DP terbayar, menunggu pelunasan'
+                : 'Terbayar sebagian, menunggu pelunasan',
+            'lunas' => false
+        ];
+    }
+    if ($status === 'MENUNGGU_VERIFIKASI') {
+        return ['text' => 'Menunggu otorisasi pembayaran', 'lunas' => false];
+    }
+    return ['text' => $metode === 'DP'
+        ? 'Belum terbayar, menunggu DP'
+        : 'Belum terbayar, menunggu Finance', 'lunas' => false];
+}
+
+function formatRemarksPrb($r, $b) {
+    $jenis = strtoupper(trim((string)($r['jenis_prb'] ?? '')));
+    $approval = (string)($r['status_approval'] ?? '');
+    $bayar = formatStatusBayarPrb($b, (string)($r['metode_bayar_prb'] ?? ''));
+
+    // PRB lama tidak di-backfill dan tidak dipaksa mengikuti alur REV3.
+    // Pada alur lama, verifikasi pembayaran Manager menjadi indikator terbeli.
+    if ($jenis !== 'BARANG' && $jenis !== 'JASA') {
+        if (!$b) return 'PRB lama: data verifikasi / pembayaran belum tersedia';
+        $verified_lama = trim((string)($b['verified_by'] ?? '')) !== '' || !empty($b['verified_at']);
+        return ($verified_lama ? 'Barang terbeli (alur lama)' : 'PRB lama: penerimaan belum diketahui')
+            . '; ' . $bayar['text'];
+    }
+
+    if ($approval !== 'APPROVED') {
+        if ($approval === 'APPROVED 1') return 'Menunggu approval Manager 2';
+        if ($approval === 'APPROVED 2') return 'Menunggu approval Manager 3 / final';
+        if ($approval === 'DITOLAK') return 'Approval ditolak';
+        return 'Menunggu approval final Manager';
+    }
+    if (!$b) return 'Approval final; data pembayaran belum tersedia';
+
+    if ($jenis === 'JASA') {
+        // JASA tidak melewati Gudang. LUNAS + PROSES perlu pengecekan status akhir.
+        return 'Jasa; ' . $bayar['text']
+            . ($bayar['lunas'] ? ' (periksa status PRB)' : '');
+    }
+
+    // BARANG: status ditentukan oleh bukti verifikasi penerimaan, bukan approval.
+    $gudang = !empty($b['gudang_verified_at'])
+        && substr((string)$b['gudang_verified_at'], 0, 10) !== '0000-00-00';
+    if ($bayar['lunas']) {
+        return $gudang
+            ? 'Barang diterima, lunas (periksa status PRB)'
+            : 'Lunas, menunggu verifikasi Gudang';
+    }
+    return ($gudang ? 'Barang diterima Gudang' : 'Belum diverifikasi Gudang')
+        . '; ' . $bayar['text'];
+}
+
+function approvalManagerPrb($r, $b) {
+    // Untuk data lama, pertahankan identitas verifikator jika tersedia.
+    if (!in_array($r['jenis_prb'] ?? '', ['BARANG','JASA'], true)) {
+        $legacy = trim((string)($b['verified_by'] ?? ''));
+        if ($legacy !== '') return $legacy;
+    }
+    // Tampilkan Manager terakhir yang benar-benar tercatat dalam approval.
+    foreach (['approve3_by','approve2_by','approve1_by'] as $field) {
+        $nama = trim((string)($r[$field] ?? ''));
+        if ($nama !== '') return $nama;
+    }
+    return trim((string)($r['approve_by'] ?? '')) ?: '-';
 }
 
 // ================= AMBIL ISI ITEM PER PR (satu query, JOIN ke master_barang) =================
@@ -374,13 +457,13 @@ $judul_tipe = ($tipe === 'ALL') ? 'SEMUA TIPE PR' : $tipe;
             <colgroup>
                 <?php if ($tampil_remarks): ?>
                 <col style="width: 4%;">
-                <col style="width: 17%;">
-                <col style="width: 12%;">
+                <col style="width: 16%;">
                 <col style="width: 11%;">
-                <col style="width: 7%;">
-                <col style="width: 20%;">
+                <col style="width: 10%;">
+                <col style="width: 6%;">
+                <col style="width: 19%;">
                 <col style="width: 12%;">
-                <col style="width: 17%;">
+                <col style="width: 22%;">
                 <?php elseif ($ada_prb): ?>
                 <col style="width: 5%;">   <!-- No -->
                 <col style="width: 17%;">  <!-- No. Request -->
@@ -441,9 +524,17 @@ $judul_tipe = ($tipe === 'ALL') ? 'SEMUA TIPE PR' : $tipe;
                         <?php if ($tampil_remarks): ?>
                         <?php $b = $remarks_by_pr[$r['id_request']] ?? null; ?>
                         <td class="text-left" style="font-size: 11px;">
-                            <b><?= htmlspecialchars(formatRemarksPrb($b)) ?></b><br>
-                            Verified Manager by: <?= htmlspecialchars(trim((string)($b['verified_by'] ?? '')) ?: '-') ?><br>
-                            Verified Bayar by: <?= htmlspecialchars(trim((string)($b['last_paid_by'] ?? '')) ?: '-') ?>
+                            <b><?= htmlspecialchars(formatRemarksPrb($r, $b), ENT_QUOTES, 'UTF-8') ?></b><br>
+                            <?= in_array($r['jenis_prb'] ?? '', ['BARANG','JASA'], true) ? 'Approval Manager by:' : 'Manager (alur lama) by:' ?>
+                            <?= htmlspecialchars(approvalManagerPrb($r, $b), ENT_QUOTES, 'UTF-8') ?><br>
+                            <?php if (($r['jenis_prb'] ?? '') === 'JASA'): ?>
+                                Gudang: Tidak diperlukan<br>
+                            <?php elseif (($r['jenis_prb'] ?? '') === 'BARANG'): ?>
+                                Verified Gudang by: <?= htmlspecialchars(trim((string)($b['gudang_verified_by'] ?? '')) ?: '-', ENT_QUOTES, 'UTF-8') ?><br>
+                            <?php else: ?>
+                                Gudang: Data lama<br>
+                            <?php endif; ?>
+                            Verified Bayar by: <?= htmlspecialchars(trim((string)($b['last_paid_by'] ?? '')) ?: '-', ENT_QUOTES, 'UTF-8') ?>
                         </td>
                         <?php endif; ?>
                     </tr>

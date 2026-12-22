@@ -431,6 +431,11 @@ if ($is_finance) {
                         </a>
                     </li>
                     <li class="nav-item">
+                        <a href="modul/finance/data_pembayaran_finance.php" class="nav-link">
+                            <i class="fas fa-file-alt me-2"></i> Data Pembayaran
+                        </a>
+                    </li>
+                    <li class="nav-item">
                         <a href="modul/finance/fund_transfer.php" class="nav-link">
                             <i class="fas fa-money-bill-transfer me-2"></i> Cetak Fund Transfer
                         </a>

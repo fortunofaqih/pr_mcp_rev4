@@ -163,24 +163,37 @@ $query = mysqli_query($koneksi, $sql);
 <div class="container pb-5">
 
     <?php
-    $pesan = $_GET['pesan'] ?? '';
-    if ($pesan):
-        $alertClass = (strpos($pesan, 'berhasil') !== false) ? 'alert-success' : 'alert-danger';
-        $icon = (strpos($pesan, 'berhasil') !== false) ? 'fa-check-circle' : 'fa-times-circle';
+    // Notifikasi hasil proses approval (setelah redirect dari proses_approval_besar.php).
+    $pesan = is_string($_GET['pesan'] ?? null) ? $_GET['pesan'] : '';
+    $notifikasi = [
+        'approve1_berhasil' => ['success', 'Approval Success!', 'Approval  1 berhasil. Selanjutnya menunggu persetujuan Approval 2.'],
+        'approve2_berhasil' => ['success', 'Approval Success!', 'Approval  2 berhasil. Selanjutnya menunggu persetujuan Approval 3.'],
+        'approve_final_berhasil' => ['success', 'Approval Success!', 'Approval final  2 berhasil. PR telah FULLY APPROVED.'],
+        'approve3_berhasil' => ['success', 'Approval Success!', 'Approval final 3 berhasil. PR telah FULLY APPROVED.'],
+        'ditolak' => ['success', 'Penolakan Berhasil', 'PR telah ditolak dan tidak akan diproses lebih lanjut.'],
+        'gagal' => ['error', 'Approval Gagal', 'Proses approval gagal. Silakan periksa kembali atau hubungi administrator.'],
+        'parameter_invalid' => ['error', 'Approval Gagal', 'Parameter permintaan tidak valid.'],
+        'query_error' => ['error', 'Approval Gagal', 'Data PR tidak dapat dimuat.'],
+        'tidak_ditemukan' => ['warning', 'PR Tidak Ditemukan', 'Data PR tidak ditemukan atau tidak dapat diakses.'],
+        'sudah_diproses' => ['warning', 'PR Sudah Diproses', 'PR ini sudah diproses sebelumnya.'],
+        'sudah_approve' => ['warning', 'Sudah Disetujui', 'Anda sudah memberikan approval untuk PR ini.'],
+        'bukan_giliran' => ['warning', 'Bukan Giliran Anda', 'Anda belum atau tidak berhak memberikan approval pada tahap ini.'],
+    ];
+    if (isset($notifikasi[$pesan])):
+        [$swalIcon, $swalTitle, $swalText] = $notifikasi[$pesan];
+        if ($pesan === 'gagal' && is_string($_GET['error'] ?? null) && trim($_GET['error']) !== '') {
+            $swalText = $_GET['error'];
+        }
+        $alertClass = ['success' => 'alert-success', 'warning' => 'alert-warning', 'error' => 'alert-danger'][$swalIcon];
+        $icon = ['success' => 'fa-check-circle', 'warning' => 'fa-exclamation-circle', 'error' => 'fa-times-circle'][$swalIcon];
     ?>
-    <div class="alert <?= $alertClass ?> alert-dismissible fade show mb-4 shadow-sm border-0" role="alert" style="border-left: 5px solid rgba(0,0,0,0.1);">
+    <!-- Fallback jika SweetAlert2 tidak dapat dimuat. -->
+    <div id="approval-result" data-icon="<?= $swalIcon ?>" class="alert <?= $alertClass ?> alert-dismissible fade show mb-4 shadow-sm border-0" role="alert" style="border-left: 5px solid rgba(0,0,0,0.1);">
         <div class="d-flex align-items-center">
             <i class="fas <?= $icon ?> fa-lg me-3"></i>
             <div>
-                <?php if ($pesan === 'approve1_berhasil'): ?>
-                    <strong>Approval ke-1 berhasil!</strong> Menunggu Manager ke-2 untuk approve.
-                <?php elseif ($pesan === 'approve2_berhasil'): ?>
-                    <strong>Approval ke-2 berhasil!</strong> Menunggu Manager ke-3 (atau PR sudah APPROVED jika tanpa M3).
-                <?php elseif ($pesan === 'approve3_berhasil' || $pesan === 'approve_final_berhasil'): ?>
-                    <strong>PR telah FULLY APPROVED!</strong> Staf Purchasing dapat memproses pembelian.
-                <?php elseif ($pesan === 'ditolak'): ?>
-                    <strong>PR telah DITOLAK.</strong> Permintaan tidak akan diproses lebih lanjut.
-                <?php endif; ?>
+                <strong id="approval-result-title"><?= htmlspecialchars($swalTitle, ENT_QUOTES, 'UTF-8') ?></strong>
+                <span id="approval-result-text"><?= htmlspecialchars($swalText, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></span>
             </div>
         </div>
         <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
@@ -380,6 +393,29 @@ $query = mysqli_query($koneksi, $sql);
             .catch(() => {});
         if (idleTime >= maxIdleMinutes && sessionValid) forceLogout();
     }, 60000);
+</script>
+<script>
+    document.addEventListener('DOMContentLoaded', function () {
+        const notice = document.getElementById('approval-result');
+        if (!notice || typeof Swal === 'undefined' || typeof Swal.fire !== 'function') return;
+
+        Swal.fire({
+            icon: notice.dataset.icon,
+            titleText: document.getElementById('approval-result-title').textContent,
+            text: document.getElementById('approval-result-text').textContent,
+            confirmButtonText: 'OK',
+            confirmButtonColor: notice.dataset.icon === 'success' ? '#10b981' : '#1e3a8a',
+            allowOutsideClick: false,
+            allowEscapeKey: false
+        });
+
+        // Hindari notifikasi ganda dan popup berulang ketika halaman di-refresh.
+        notice.hidden = true;
+        const url = new URL(window.location.href);
+        url.searchParams.delete('pesan');
+        url.searchParams.delete('error');
+        window.history.replaceState(window.history.state, '', url.toString());
+    });
 </script>
 </body>
 </html>

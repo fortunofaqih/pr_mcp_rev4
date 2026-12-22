@@ -95,6 +95,22 @@ $file_penawaran_sql  = '';
 mysqli_begin_transaction($koneksi);
 
 try {
+    require_once __DIR__ . '/prb_input_common.php';
+    [$jenis_prb,$metode_bayar_prb,$nominal_dp_prb] = prbInput($_POST);
+    $dp_sql = $nominal_dp_prb === null ? 'NULL' : $nominal_dp_prb;
+    // Lock pembayaran sebelum header, sejalan dengan Finance.
+    $qb = mysqli_query($koneksi,"SELECT * FROM tr_prb_pembayaran WHERE id_request=$id_request FOR UPDATE");
+    if (!$qb) throw new Exception(mysqli_error($koneksi));
+    $b = mysqli_fetch_assoc($qb);
+    $qr = mysqli_query($koneksi,"SELECT * FROM tr_request WHERE id_request=$id_request FOR UPDATE");
+    if (!$qr || !($pr=mysqli_fetch_assoc($qr))) throw new Exception('PR tidak ditemukan.');
+    if ($pr['kategori_pr'] !== 'BESAR' || !empty($pr['void_by']) || !($pr['status_request']==='PENDING' || ($pr['status_request']==='BATAL' && $pr['status_approval']==='DITOLAK'))) throw new DomainException('PRB yang sudah PROSES tidak dapat diubah melalui revisi ini.');
+    if (!$is_admin && strcasecmp(trim((string)$pr['created_by']),trim($username_login)) !== 0) throw new DomainException('Akses ditolak.');
+    if ($b && ($b['status_bayar'] !== 'MENUNGGU_VERIFIKASI' || (float)$b['total_terbayar'] != 0 || !empty($b['verified_at']) || !empty($b['gudang_verified_at']))) throw new DomainException('PRB sudah memiliki verifikasi/pembayaran.');
+    $qa=mysqli_query($koneksi,"SELECT id_pembelian FROM pembelian WHERE id_request=$id_request LIMIT 1");
+    if (!$qa || mysqli_num_rows($qa)) throw new DomainException('PRB memiliki realisasi pembelian atau gagal diperiksa.');
+    $qs=mysqli_query($koneksi,"SELECT id_staging FROM pembelian_staging WHERE id_request=$id_request LIMIT 1");
+    if (!$qs || mysqli_num_rows($qs)) throw new DomainException('PRB memiliki riwayat staging atau gagal diperiksa.');
 
     // ========================================================
     // 5. HANDLE UPLOAD FILE PENAWARAN PDF
@@ -148,6 +164,8 @@ try {
                     nama_pemesan     = '$nama_pemesan',
                     nama_pembeli     = '$nama_pembeli',
                     keterangan       = '$keterangan',
+                    jenis_prb = '$jenis_prb', metode_bayar_prb = '$metode_bayar_prb', nominal_dp_prb = $dp_sql,
+                    need_approve3 = 0, approve3_target = NULL,
 
                     status_request   = 'PENDING',
                     status_approval  = 'MENUNGGU APPROVAL',
@@ -273,6 +291,7 @@ try {
         $ket = mysqli_real_escape_string($koneksi, $ket_raw);
 
         $ban = (int)($is_ban_arr[$i] ?? 0);
+        prbCheckJasa($jenis_prb,$tipe,$ban);
 
         if (empty($nm_manual)) {
             $res_n = mysqli_query($koneksi,
@@ -362,6 +381,7 @@ try {
     $total_po = max(0, $subtotal_total - $diskon);
     $ppn_nom  = $total_po * ($ppn_persen / 100);
     $grand_po = $total_po + $ppn_nom;
+    prbCheckTotal($grand_po,$nominal_dp_prb);
 
     $cek_po = mysqli_fetch_assoc(mysqli_query($koneksi,
         "SELECT id_po, no_po
@@ -430,6 +450,12 @@ try {
         throw new Exception("Gagal simpan PO: " . mysqli_error($koneksi));
     }
 
+    if ($b) {
+        $sql_b = "UPDATE tr_prb_pembayaran SET total_tagihan=$grand_po, nominal_disetujui=0, jenis_disetujui=NULL WHERE id_request=$id_request";
+    } else {
+        $sql_b = "INSERT INTO tr_prb_pembayaran (id_request,total_tagihan,total_terbayar,status_bayar) VALUES ($id_request,$grand_po,0,'MENUNGGU_VERIFIKASI')";
+    }
+    if (!mysqli_query($koneksi,$sql_b)) throw new Exception(mysqli_error($koneksi));
     mysqli_commit($koneksi);
 
     header("location:pr.php?pesan=revisi_berhasil");

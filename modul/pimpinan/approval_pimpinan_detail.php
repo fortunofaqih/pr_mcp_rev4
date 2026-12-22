@@ -258,6 +258,13 @@ $bg_kategori    = $pr['kategori_pr'] === 'IT' ? '#dbeafe'  : '#fee2e2';
     </div>
     <?php endif; ?>
 
+    <?php if ($pr['kategori_pr'] === 'BESAR'): ?>
+    <div class="alert alert-light border small">
+      <strong>Jenis PRB:</strong> <?= htmlspecialchars($pr['jenis_prb'] ?? 'BELUM DIKLASIFIKASIKAN') ?> &nbsp; | &nbsp;
+      <strong>Pembayaran:</strong> <?= htmlspecialchars($pr['metode_bayar_prb'] ?? '-') ?>
+      <?php if (($pr['metode_bayar_prb'] ?? '') === 'DP'): ?> | <strong>Nominal DP:</strong> <?= number_format((float)$pr['nominal_dp_prb'],2,',','.') ?> (mata uang PO) <?php endif; ?>
+    </div>
+    <?php endif; ?>
     <div class="info-header">
         <div class="row g-3">
             <div class="col-md-8">

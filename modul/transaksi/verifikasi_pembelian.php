@@ -62,7 +62,35 @@ if (empty($_SESSION['csrf_prb_payment'])) { $_SESSION['csrf_prb_payment'] = bin2
 
 // Hak verifikasi PR Besar (PRB) berdasarkan role yang tersimpan di session.
 
-$boleh_verifikasi_prb = in_array($_SESSION['role'] ?? '', ['manager', 'administrator'], true);
+$boleh_verifikasi_prb = ($_SESSION['role'] ?? '') === 'admin_gudang';
+
+// Filter riwayat terpisah dari antrean verifikasi.
+$hist_types = ['PR' => 'PR Kecil', 'PRB' => 'PR Besar', 'PRI' => 'PR IT'];
+$hist_type = $_GET['hist_type'] ?? 'PR';
+if (!is_string($hist_type) || !isset($hist_types[$hist_type])) $hist_type = 'PR';
+function hist_date_valid($v) {
+    if (!is_string($v) || !preg_match('/^\d{4}-\d{2}-\d{2}$/D', $v)) return '';
+    $d = DateTimeImmutable::createFromFormat('!Y-m-d', $v);
+    return $d && $d->format('Y-m-d') === $v ? $v : '';
+}
+$hist_start = hist_date_valid($_GET['start_date'] ?? '');
+$hist_end = hist_date_valid($_GET['end_date'] ?? '');
+$hist_alokasi = $_GET['hist_alokasi'] ?? '';
+if (!in_array($hist_alokasi, ['', 'MASUK STOK', 'LANGSUNG PAKAI'], true)) $hist_alokasi = '';
+$hist_error = $hist_start !== '' && $hist_end !== '' && $hist_start > $hist_end;
+$hist_no = "UPPER(TRIM(COALESCE(s.no_request, '')))";
+$hist_where = [
+    'PR' => "$hist_no LIKE 'PR%' AND $hist_no NOT LIKE 'PRB%' AND $hist_no NOT LIKE 'PRI%'",
+    'PRB' => "$hist_no LIKE 'PRB%'",
+    'PRI' => "$hist_no LIKE 'PRI%'",
+    'LAINNYA' => "$hist_no NOT LIKE 'PR%'"
+][$hist_type];
+if ($hist_start !== '') $hist_where .= " AND s.verified_at >= '$hist_start 00:00:00'";
+if ($hist_end !== '') $hist_where .= " AND s.verified_at < DATE_ADD('$hist_end', INTERVAL 1 DAY)";
+if ($hist_alokasi !== '') $hist_where .= " AND COALESCE(p.alokasi_stok, s.alokasi_stok) = '$hist_alokasi'";
+if ($hist_error) $hist_where .= ' AND 1=0';
+$hist_open = isset($_GET['hist_type']) || isset($_GET['start_date']) || isset($_GET['end_date']) || isset($_GET['hist_alokasi']);
+
 
 
 
@@ -293,7 +321,7 @@ $q_prb_bayar = mysqli_query($koneksi, "
     SELECT r.id_request, r.no_request, r.nama_pemesan, r.status_approval,
            r.approve1_by, r.approve1_at, r.approve2_by, r.approve2_at,
            r.approve3_by, r.approve3_at,
-           r.file_penawaran, r.status_request, CASE WHEN UPPER(COALESCE(r.keterangan,'')) LIKE '%USD%'
+           r.jenis_prb,r.metode_bayar_prb,b.gudang_verified_at,b.gudang_verified_by,r.file_penawaran, r.status_request, CASE WHEN UPPER(COALESCE(r.keterangan,'')) LIKE '%USD%'
                 OR EXISTS (SELECT 1 FROM tr_request_detail rd_usd
                            WHERE rd_usd.id_request = r.id_request
                              AND UPPER(COALESCE(rd_usd.keterangan,'')) LIKE '%USD%')
@@ -306,25 +334,15 @@ $q_prb_bayar = mysqli_query($koneksi, "
     LEFT JOIN tr_purchase_order po ON po.id_po=(SELECT MAX(p2.id_po) FROM tr_purchase_order p2 WHERE p2.id_request=r.id_request)
     LEFT JOIN master_supplier ms ON ms.id_supplier=po.id_supplier
     WHERE r.kategori_pr='BESAR' AND r.status_request <> 'BATAL'
-      AND r.status_approval IN ('APPROVED 2','APPROVED')
-      AND NULLIF(TRIM(r.approve1_by),'') IS NOT NULL
-      AND NULLIF(TRIM(r.approve2_by),'') IS NOT NULL
-      AND b.status_bayar <> 'LUNAS'
+      AND r.status_request IN ('PENDING','PROSES')
+      AND (b.status_bayar <> 'LUNAS' OR (r.jenis_prb='BARANG' AND b.gudang_verified_at IS NULL))
     ORDER BY r.id_request DESC
 ");
 if ($q_prb_bayar) while ($prb_row=mysqli_fetch_assoc($q_prb_bayar)) $prb_bayar_list[]=$prb_row;
 $jumlah_per_tab['prb'] += count($prb_bayar_list);
 $total_menunggu += count($prb_bayar_list);
 
-if ($groups_lainnya) {
 
-    $kategori_tabs['lainnya'] = ['label' => 'LAINNYA', 'icon' => 'fa-folder-open'];
-
-    $groups_per_tab['lainnya'] = $groups_lainnya;
-
-    $jumlah_per_tab['lainnya'] = $jumlah_lainnya;
-
-}
 
 ?>
 
@@ -1484,7 +1502,7 @@ if ($groups_lainnya) {
 
                     <i class="fas fa-lock me-1"></i>
 
-                    Verifikasi PR Besar hanya dapat dilakukan oleh Manager atau Administrator.
+                    Verifikasi PR Besar hanya dapat dilakukan oleh Admin Gudang.
 
                     Data tetap dapat dilihat.
 
@@ -1494,9 +1512,9 @@ if ($groups_lainnya) {
 
             <?php if ($kode === 'prb'): ?>
             <div class="card border-0 shadow-sm mb-3">
-              <div class="card-header fw-bold bg-white"><i class="fas fa-money-bill-wave text-primary me-2"></i>OTORISASI PEMBAYARAN PRB — DP / LUNAS
+              <div class="card-header fw-bold bg-white"><i class="fas fa-money-bill-wave text-primary me-2"></i>MONITORING PRB — VERIFIKASI GUDANG / FINANCE
                 <?php if (in_array($_SESSION['role'] ?? '', ['finance','administrator'], true)): ?>
-                <a href="finance_prb_pembayaran.php" class="btn btn-sm btn-outline-primary float-end">Antrean Pembayaran Finance</a>
+                <a href="../finance/finance_prb_pembayaran.php" class="btn btn-sm btn-outline-primary float-end">Antrean Pembayaran Finance</a>
                 <?php endif; ?>
               </div>
               <div class="card-body d-flex flex-column gap-3" id="prb-payment-wrapper">
@@ -1504,20 +1522,26 @@ if ($groups_lainnya) {
               <?php foreach($prb_bayar_list as $pb):
                   $sisa_pb = max(0, (float)$pb['total_tagihan']-(float)$pb['total_terbayar']);
                   $mata_uang_pb = $pb['mata_uang_prb'] === 'USD' ? 'USD' : 'Rp';
-                  $siap_pb = in_array($pb['status_approval'],['APPROVED 2','APPROVED'],true)
-                       && !empty($pb['approve1_by']) && !empty($pb['approve2_by'])
-                       && in_array($pb['status_bayar'],['MENUNGGU_VERIFIKASI','DP_TERBAYAR'],true);
-                  $boleh_pb_ini = $boleh_verifikasi_prb && prb_is_approver($pb, $koneksi);
+                  $siap_pb = $pb['status_approval']==='APPROVED' && $pb['status_request']==='PROSES' && $pb['jenis_prb']==='BARANG' && empty($pb['gudang_verified_at']) && in_array($pb['status_bayar'],['MENUNGGU_FINANCE','DP_TERBAYAR','LUNAS'],true);
+                  $boleh_pb_ini = $boleh_verifikasi_prb;
               ?>
               <div class="pr-card prb-payment-card" data-id-request="<?= (int)$pb['id_request'] ?>">
                 <div class="pr-card-header">
                   <div><span class="pr-badge-no"><?= htmlspecialchars($pb['no_request'], ENT_QUOTES, 'UTF-8') ?></span>
                   <span class="ms-2 small text-muted"><?= htmlspecialchars($pb['nama_pemesan'],ENT_QUOTES,'UTF-8') ?></span></div>
-                  <span class="badge bg-primary"><?= htmlspecialchars($pb['status_bayar'],ENT_QUOTES,'UTF-8') ?></span>
+                  <span class="badge bg-primary">
+                    <?= htmlspecialchars(
+                        $pb['status_bayar'] === 'MENUNGGU_VERIFIKASI'
+                            ? 'MENUNGGU_APPROVAL'
+                            : $pb['status_bayar'],
+                        ENT_QUOTES,
+                        'UTF-8'
+                    ) ?>
+                </span>
                 </div>
                 <div class="p-3">
                   <div class="row g-2 mb-2 small">
-                    <div class="col-md-4"><b>Supplier:</b> <?= htmlspecialchars($pb['nama_supplier']??'-',ENT_QUOTES,'UTF-8') ?></div>
+                    <div class="col-md-4"><b>Jenis:</b> <?= htmlspecialchars($pb['jenis_prb']??'LEGACY') ?> / <?= htmlspecialchars($pb['metode_bayar_prb']??'-') ?></div><div class="col-md-4"><b>Gudang:</b> <?= htmlspecialchars($pb['gudang_verified_by']??'-') ?></div><div class="col-md-4"><b>Supplier:</b> <?= htmlspecialchars($pb['nama_supplier']??'-',ENT_QUOTES,'UTF-8') ?></div>
                     <div class="col-12"><b>Approval:</b>
                       <span class="badge bg-success me-1">Approval 1: <?= htmlspecialchars($pb['approve1_by'] ?: '-', ENT_QUOTES, 'UTF-8') ?><?= !empty($pb['approve1_at']) ? ' · '.date('d/m/Y H:i',strtotime($pb['approve1_at'])) : '' ?></span>
                       <span class="badge bg-success me-1">Approval 2: <?= htmlspecialchars($pb['approve2_by'] ?: '-', ENT_QUOTES, 'UTF-8') ?><?= !empty($pb['approve2_at']) ? ' · '.date('d/m/Y H:i',strtotime($pb['approve2_at'])) : '' ?></span>
@@ -1540,9 +1564,9 @@ if ($groups_lainnya) {
                   <a class="btn btn-sm btn-outline-primary" target="_blank" rel="noopener" href="../../download_penawaran.php?file=<?= urlencode($pb['file_penawaran']) ?>&amp;id_request=<?= (int)$pb['id_request'] ?>"><i class="fas fa-file-pdf me-1"></i>Buka PDF Penawaran</a>
                   <?php endif; ?>
                   <?php if ($boleh_pb_ini && $siap_pb): ?>
-                  <button type="button" class="btn btn-sm btn-success fw-bold" onclick="bukaVerifikasiPembayaranPRB(<?= (int)$pb['id_request'] ?>)">Verifikasi DP / Lunas</button>
+                  <button type="button" class="btn btn-sm btn-success fw-bold" onclick="bukaVerifikasiPembayaranPRB(<?= (int)$pb['id_request'] ?>)">Verifikasi Gudang</button>
                   <?php else: ?>
-                  <button class="btn btn-sm btn-secondary" disabled><?= !$boleh_verifikasi_prb ? 'Khusus Manager / Administrator' : (!$boleh_pb_ini ? 'Hanya manager approver PR ini' : 'Menunggu Pembayaran Finance') ?></button>
+                  <button class="btn btn-sm btn-secondary" disabled><?= !$boleh_verifikasi_prb ? 'Read Only' : ($pb['jenis_prb']===null ? 'PRB lama — perlu rekonsiliasi' : ($pb['status_approval']!=='APPROVED' ? 'Menunggu approval final' : ($pb['jenis_prb']==='JASA' ? 'Jasa — langsung Finance' : (!empty($pb['gudang_verified_at'])?'Gudang sudah verifikasi':'Menunggu otorisasi Finance')))) ?></button>
                   <?php endif; ?>
                   </div>
                 </div>
@@ -1836,11 +1860,11 @@ if ($groups_lainnya) {
 
 
 
-                                    <?php if ($kode === 'prb' && !$boleh_verifikasi_prb): ?>
+                                    <?php if (($kode === 'prb' || ($_SESSION['role']??'')==='manager')): ?>
 
                                         <button type="button" class="btn-verif" disabled
 
-                                                title="Verifikasi PR Besar hanya untuk Manager dan Administrator"
+                                                title="Staging PRB lama / read only"
 
                                                 style="background:#94a3b8;cursor:not-allowed;box-shadow:none;transform:none;">
 
@@ -1928,6 +1952,21 @@ if ($groups_lainnya) {
 
 
 
+                    <div class="d-flex flex-wrap gap-2 mb-3" aria-label="Kategori riwayat">
+                        <?php foreach ($hist_types as $hk => $hl): ?>
+                        <a class="btn btn-sm <?= $hist_type === $hk ? 'btn-success' : 'btn-outline-secondary' ?>"
+                           href="?<?= htmlspecialchars(http_build_query(['hist_type'=>$hk,'start_date'=>$hist_start,'end_date'=>$hist_end,'hist_alokasi'=>$hist_alokasi]), ENT_QUOTES, 'UTF-8') ?>"><?= htmlspecialchars($hl) ?></a>
+                        <?php endforeach; ?>
+                    </div>
+                    <form method="get" class="row g-2 align-items-end mb-3">
+                        <input type="hidden" name="hist_type" value="<?= htmlspecialchars($hist_type) ?>">
+                        <div class="col-sm-3"><label class="form-label">Start Date</label><input type="date" class="form-control form-control-sm" name="start_date" value="<?= htmlspecialchars($hist_start) ?>"></div>
+                        <div class="col-sm-3"><label class="form-label">End Date</label><input type="date" class="form-control form-control-sm" name="end_date" value="<?= htmlspecialchars($hist_end) ?>"></div>
+                        <div class="col-sm-3"><label class="form-label">Alokasi</label><select name="hist_alokasi" class="form-select form-select-sm"><option value="">Semua Alokasi</option><?php foreach (['MASUK STOK','LANGSUNG PAKAI'] as $ha): ?><option value="<?= $ha ?>" <?= $hist_alokasi === $ha ? 'selected' : '' ?>><?= $ha ?></option><?php endforeach; ?></select></div>
+                        <div class="col-sm-3 d-flex gap-2"><button class="btn btn-success btn-sm" type="submit">Filter</button><a class="btn btn-outline-secondary btn-sm" href="?hist_type=<?= urlencode($hist_type) ?>">Reset</a></div>
+                    </form>
+                    <?php if ($hist_error): ?><div class="alert alert-warning">Start Date tidak boleh melebihi End Date.</div><?php endif; ?>
+                    <div class="small text-muted mb-2">Menampilkan maksimal 500 hasil terbaru sesuai filter.</div>
                     <table id="tabelRiwayat" class="table table-hover table-bordered w-100">
 
 
@@ -2016,7 +2055,7 @@ if ($groups_lainnya) {
 
 
 
-                                s.catatan_verifikasi, s.verified_by, s.verified_at,
+                                s.catatan_verifikasi, s.verified_by, s.verified_at, s.prb_satuan_aktual, s.prb_koreksi,
 
 
 
@@ -2064,11 +2103,11 @@ if ($groups_lainnya) {
 
 
 
-                            WHERE s.status_staging IN ('DISETUJUI','DITOLAK')
+                            WHERE s.status_staging IN ('DISETUJUI','DITOLAK') AND ({$hist_where})
 
 
 
-                            ORDER BY s.verified_at DESC
+                            ORDER BY s.verified_at DESC, s.id_staging DESC
 
 
 
@@ -2112,7 +2151,7 @@ if ($groups_lainnya) {
 
 
 
-                            <td><?= $rv['verified_at'] ? date('d/m/Y H:i', strtotime($rv['verified_at'])) : '-' ?></td>
+                            <td data-order="<?= $rv['verified_at'] ? (int)strtotime($rv['verified_at']) : 0 ?>"><?= $rv['verified_at'] ? date('d/m/Y H:i', strtotime($rv['verified_at'])) : '-' ?></td>
 
 
 
@@ -2128,7 +2167,7 @@ if ($groups_lainnya) {
 
 
 
-                            <td class="text-center"><?= (float) $rv['qty_final'] ?></td>
+                            <td class="text-center"><?= (float) $rv['qty_final'] ?> <?= htmlspecialchars($rv['prb_satuan_aktual']??'',ENT_QUOTES,'UTF-8') ?></td>
 
 
 
@@ -2168,7 +2207,15 @@ if ($groups_lainnya) {
 
 
 
-                            <td class="text-muted small"><?= htmlspecialchars($rv['catatan_verifikasi'] ?? '-') ?></td>
+                            <td class="text-muted small"><?= htmlspecialchars($rv['catatan_verifikasi'] ?? '-') ?>
+                            <?php $audit=json_decode((string)($rv['prb_koreksi']??''),true); if(is_array($audit)&&isset($audit['sebelum'],$audit['sesudah'],$audit['alasan'])): ?>
+                                <details class="mt-1"><summary class="text-primary fw-bold">Riwayat koreksi aktual</summary>
+                                <?php foreach(['nama'=>'Nama','qty'=>'Qty','satuan'=>'Satuan','harga'=>'Harga satuan','alokasi'=>'Alokasi'] as $key=>$label):
+                                    $old=$audit['sebelum'][$key]??'';$new=$audit['sesudah'][$key]??'';if($old===$new)continue; ?>
+                                    <div><?= htmlspecialchars($label) ?>: <?= htmlspecialchars((string)$old) ?> → <?= htmlspecialchars((string)$new) ?></div>
+                                <?php endforeach; ?>
+                                <div><b>Alasan:</b> <?= htmlspecialchars((string)$audit['alasan']) ?></div></details>
+                            <?php endif; ?></td>
 
 
 
@@ -2408,28 +2455,66 @@ function showToast(msg, type = 'success') {
 
 
 
+// Matematik preview memakai BigInt agar sama dengan ROUND DECIMAL MySQL.
+function prbScale(value, whole, scale) {
+    const m = String(value).match(/^([0-9]+)(?:\.([0-9]+))?$/);
+    if (!m || (m[2]||'').length>scale || m[1].replace(/^0+/,'').length>whole) return null;
+    return BigInt(m[1]+(m[2]||'').padEnd(scale,'0'));
+}
+function prbCents(item) {
+    const q=prbScale(item.qty,11,4), h=prbScale(item.harga,13,2);
+    return q===null||h===null||q<=0n ? null : (q*h+5000n)/10000n;
+}
+function prbFormatCents(n, currency) {
+    return currency+' '+(n/100n).toString().replace(/\B(?=(\d{3})+(?!\d))/g,'.')+','+(n%100n).toString().padStart(2,'0');
+}
+function prbCollectActual() {
+    const items=[]; let initial=0n, actual=0n, valid=true;
+    document.querySelectorAll('#prb_aktual_form .prb-aktual-item').forEach(row=>{
+        const original=JSON.parse(row.dataset.original);
+        const item={id_detail:row.dataset.id};
+        row.querySelectorAll('[data-field]').forEach(el=>{item[el.dataset.field]=el.value.trim();});
+        const q=prbScale(item.qty,11,4), oq=prbScale(original.qty,11,4);
+        const h=prbScale(item.harga,13,2), oh=prbScale(original.harga,13,2);
+        const changed=q!==oq||h!==oh||['nama','satuan','alokasi'].some(key=>item[key]!==original[key]);
+        const reason=row.querySelector('[data-field=alasan]');
+        if(reason){row.querySelector('.prb-reason-wrap').hidden=!changed;reason.required=changed;}
+        const badge=row.querySelector('.prb-change-badge');
+        if(badge){badge.textContent=changed?'Dikoreksi':'Sesuai input';badge.className='prb-change-badge badge '+(changed?'bg-warning text-dark':'bg-success');}
+        const a=prbCents(original), b=prbCents(item);
+        if(a===null||b===null||!item.nama||(!item.satuan&&reason))valid=false;
+        else{initial+=a;actual+=b;}
+        items.push(item);
+    });
+    const box=document.getElementById('prb-total-preview');
+    if(box){
+        const currency=box.dataset.currency;
+        document.getElementById('prb-total-awal').textContent=valid?prbFormatCents(initial,currency):'-';
+        document.getElementById('prb-total-aktual').textContent=valid?prbFormatCents(actual,currency):'-';
+        const status=document.getElementById('prb-total-status');
+        status.textContent=!valid?'Lengkapi angka, nama dan satuan.':initial!==actual?'Subtotal berbeda — simpan diblokir.':'Subtotal sesuai — nilai PO tetap.';
+        status.className='fw-bold mt-1 '+(valid&&initial===actual?'text-success':'text-danger');
+    }
+    return {items,valid:valid&&items.length>0&&initial===actual};
+}
 function bukaVerifikasiPembayaranPRB(idRequest) {
-    $('#kontenVerifikasi').html('<div class="text-center p-5"><span class="spinner-border text-primary"></span> Memuat data pembayaran PRB...</div>');
+    $('#kontenVerifikasi').html('<div class="text-center p-5"><span class="spinner-border text-primary"></span> Memuat data PRB...</div>');
     bootstrap.Modal.getOrCreateInstance(document.getElementById('modalVerifikasi')).show();
     $.get('ajax_form_verifikasi.php', {mode:'prb_pembayaran',id_request:idRequest}, function(html) {
         $('#kontenVerifikasi').html(html);
-        $(document).off('change.prbJenis').on('change.prbJenis','#prb_jenis',function(){
-            if ($(this).val()==='LUNAS') $('#prb_nominal').val($('#prb_nominal').attr('max'));
-            else $('#prb_nominal').val('');
-        });
-    }).fail(function(xhr){ $('#kontenVerifikasi').html('<div class="alert alert-danger">Gagal memuat form otorisasi PRB ('+xhr.status+').</div>'); });
+        const form=document.getElementById('prb_aktual_form');
+        if(form){form.addEventListener('input',prbCollectActual);form.addEventListener('change',prbCollectActual);prbCollectActual();}
+    }).fail(function(xhr){ $('#kontenVerifikasi').html('<div class="alert alert-danger">Gagal memuat form PRB ('+xhr.status+').</div>'); });
 }
 function simpanOtorisasiPRB(idRequest) {
-    const jenis=$('#prb_jenis').val(), nominal=$('#prb_nominal').val();
-    if (!nominal || Number(nominal)<=0) { showToast('Isi nominal pembayaran valid.', 'warning'); return; }
-    const mataUang = $('#prb_nominal').attr('data-currency') === 'USD' ? 'USD' : 'Rp';
-    if (!confirm('Setujui pembayaran '+jenis+' sebesar '+mataUang+' '+nominal+' untuk diproses Finance?')) return;
-    $.ajax({url:'proses_verifikasi.php',type:'POST',dataType:'json',data:{
-        aksi:'PRB_VERIFIKASI',id_request:idRequest,jenis_bayar:jenis,nominal:nominal,catatan:$('#prb_catatan').val(),csrf_prb_payment:$('#csrf_prb_payment').val()
-    },success:function(res){
-        if(res.status==='ok') {showToast(res.message); bootstrap.Modal.getOrCreateInstance(document.getElementById('modalVerifikasi')).hide(); window.location.reload();}
-        else showToast(res.message,'error');
-    },error:function(){showToast('Gagal menyimpan otorisasi pembayaran.','error');}});
+    const form=document.getElementById('prb_aktual_form');
+    if(!form)return;
+    const data=prbCollectActual();
+    if(!form.reportValidity())return;
+    if(!data.valid){showToast('Subtotal awal dan aktual harus sama; lengkapi semua data.','error');return;}
+    if (!confirm('Seluruh barang sudah cocok dengan nota? Stok diperbarui sesuai alokasi aktual; Buku Pembelian tercatat jika pembayaran sudah lunas.')) return;
+    const btn=document.getElementById('prb-submit');btn.disabled=true;
+    $.ajax({url:'proses_verifikasi.php',type:'POST',dataType:'json',data:{aksi:'PRB_VERIFIKASI',id_request:idRequest,catatan:$('#prb_catatan').val(),tgl_nota:$('#prb_tgl_nota').val(),nota_cocok:$('#prb_nota_cocok').is(':checked')?'1':'0',csrf_prb_payment:$('#csrf_prb_payment').val(),prb_items:JSON.stringify(data.items)},success:function(res){if(res.status==='ok'){showToast(res.message);window.location.reload();}else showToast(res.message,'error');},error:function(){showToast('Gagal menyimpan verifikasi.','error');},complete:function(){btn.disabled=false;}});
 }
 
 function bukaVerifikasi(id_staging) {
@@ -2904,6 +2989,9 @@ $(document).ready(function () {
 
 
 
+    <?php if ($hist_open): ?>
+    bootstrap.Tab.getOrCreateInstance(document.getElementById('nav-riwayat')).show();
+    <?php endif; ?>
     $('#tabelRiwayat').DataTable({
 
 

@@ -31,80 +31,69 @@ function prb_is_approver($row, $koneksi) {
 
 // Form otorisasi pembayaran PRB: dipanggil dengan mode=prb_pembayaran&id_request=...
 if (($_GET['mode'] ?? '') === 'prb_pembayaran') {
-    $id_pr = (int)($_GET['id_request'] ?? 0);
-    $role = strtolower((string)($_SESSION['role'] ?? ''));
-    if (($_SESSION['status'] ?? '') !== 'login' ||
-        !in_array($role, ['manager','administrator'], true)) {
-        http_response_code(403);
-        echo '<div class="alert alert-danger">Hanya Manager atau Administrator yang dapat memverifikasi pembayaran PRB.</div>';
-        exit;
-    }
-    $qpr = mysqli_query($koneksi, "SELECT r.no_request, r.status_approval, r.status_request,
-              r.approve1_by, r.approve1_at, r.approve2_by, r.approve2_at,
-              r.approve3_by, r.approve3_at,
-              r.file_penawaran, r.keterangan, CASE WHEN UPPER(COALESCE(r.keterangan,'')) LIKE '%USD%'
-                OR EXISTS (SELECT 1 FROM tr_request_detail rd_usd
-                           WHERE rd_usd.id_request = r.id_request
-                             AND UPPER(COALESCE(rd_usd.keterangan,'')) LIKE '%USD%')
-           THEN 'USD' ELSE 'Rp' END AS mata_uang_prb, b.*, po.no_po, po.id_supplier,
-              ms.nama_supplier
-              FROM tr_request r JOIN tr_prb_pembayaran b ON b.id_request=r.id_request
-              LEFT JOIN tr_purchase_order po ON po.id_po=(SELECT MAX(id_po) FROM tr_purchase_order WHERE id_request=r.id_request)
-              LEFT JOIN master_supplier ms ON ms.id_supplier=po.id_supplier
-              WHERE r.id_request=$id_pr AND r.kategori_pr='BESAR' LIMIT 1");
-    $d = $qpr ? mysqli_fetch_assoc($qpr) : null;
-    if (!$d || $d['status_request']==='BATAL' || !in_array($d['status_approval'],['APPROVED 2','APPROVED'],true) ||
-        empty($d['approve1_by']) || empty($d['approve2_by']) ||
-        !in_array($d['status_bayar'], ['MENUNGGU_VERIFIKASI','DP_TERBAYAR'], true)) {
-        echo '<div class="alert alert-warning">Belum bisa verifikasi: approval belum lengkap, pembayaran masih diproses, atau PR telah selesai/batal.</div>';
-        exit;
-    }
-    if (!prb_is_approver($d,$koneksi)) {
-        http_response_code(403);
-        echo '<div class="alert alert-danger">Verifikasi pembayaran hanya untuk manager yang telah menyetujui PRB ini (atau Administrator).</div>'; exit;
-    }
-    $sisa = round((float)$d['total_tagihan']-(float)$d['total_terbayar'], 2);
-    $mata_uang_prb = $d['mata_uang_prb'] === 'USD' ? 'USD' : 'Rp';
-    if ($sisa<=0 || empty($d['id_supplier'])) {
-        echo '<div class="alert alert-warning">Sisa tagihan nol atau supplier PO belum ditentukan.</div>';
-        exit;
-    }
-    $h = static function($v){ return htmlspecialchars((string)($v??''), ENT_QUOTES, 'UTF-8'); };
+    if (($_SESSION['status']??'')!=='login'||($_SESSION['role']??'')!=='admin_gudang'){http_response_code(403);exit('Hanya Admin Gudang.');}
+    $id=(int)($_GET['id_request']??0);
+    require_once __DIR__.'/prb_alur_common.php';
+    $r=prbRow($koneksi,"SELECT r.*,b.status_bayar,b.gudang_verified_at,b.total_tagihan,b.total_terbayar,po.no_po,ms.nama_supplier FROM tr_request r JOIN tr_prb_pembayaran b ON b.id_request=r.id_request LEFT JOIN tr_purchase_order po ON po.id_po=(SELECT MAX(id_po) FROM tr_purchase_order WHERE id_request=r.id_request) LEFT JOIN master_supplier ms ON ms.id_supplier=po.id_supplier WHERE r.id_request=$id AND r.kategori_pr='BESAR'");
+    if(!$r||!prbReady($r)||$r['jenis_prb']!=='BARANG'||!in_array($r['status_bayar'],['MENUNGGU_FINANCE','DP_TERBAYAR','LUNAS'],true)||$r['gudang_verified_at'])exit('PRB belum siap atau sudah diverifikasi.');
+    $h=static function($v){return htmlspecialchars((string)$v,ENT_QUOTES,'UTF-8');};
+    $q=prbQ($koneksi,"SELECT d.*, LEFT(COALESCE(NULLIF(TRIM(d.nama_barang_manual),''),TRIM(mb.nama_barang)),150) nama_awal, mb.satuan satuan_master, mb.nama_barang nama_master FROM tr_request_detail d LEFT JOIN master_barang mb ON mb.id_barang=d.id_barang WHERE d.id_request=$id AND COALESCE(d.status_item,'')<>'REJECTED' ORDER BY d.id_detail");
+    $units=[];$uq=prbQ($koneksi,"SELECT nama_satuan FROM master_satuan ORDER BY nama_satuan");
+    while($u=mysqli_fetch_assoc($uq)){$v=trim((string)$u['nama_satuan']);if($v!=='')$units[]=$v;}
+    $details=[];$usd=stripos((string)$r['keterangan'],'USD')!==false;
+    while($d=mysqli_fetch_assoc($q)){$details[]=$d;$usd=$usd||stripos((string)$d['keterangan'],'USD')!==false;}
+    $currency=$usd?'USD':'Rp';
     ?>
-    <input type="hidden" id="csrf_prb_payment" value="<?= htmlspecialchars((string)($_SESSION['csrf_prb_payment']??''),ENT_QUOTES,'UTF-8') ?>">
-    <div class="alert alert-info small">Verifikasi ini adalah <strong>otorisasi pembayaran</strong>. Pembayaran boleh dilakukan Finance jika sudah diverifikasi oleh manager.</div>
-    <div class="row g-3 mb-3 small">
-      <div class="col-md-6"><strong>No. PR:</strong> <?= $h($d['no_request']) ?></div>
-      <div class="col-md-6"><strong>Supplier:</strong> <?= $h($d['nama_supplier']) ?></div>
-      <div class="col-12"><strong>Approval 1:</strong> <?= $h($d['approve1_by']) ?><?= $d['approve1_at'] ? ' · '.date('d/m/Y H:i',strtotime($d['approve1_at'])) : '' ?></div>
-      <div class="col-12"><strong>Approval 2:</strong> <?= $h($d['approve2_by']) ?><?= $d['approve2_at'] ? ' · '.date('d/m/Y H:i',strtotime($d['approve2_at'])) : '' ?></div>
-      <?php if (!empty($d['approve3_by'])): ?><div class="col-12"><strong>Approval 3:</strong> <?= $h($d['approve3_by']) ?></div><?php endif; ?>
-      <div class="col-md-6"><strong>Total Tagihan:</strong> <?= $mata_uang_prb ?> <?=  number_format((float)$d['total_tagihan'],2,',','.') ?></div>
-      <div class="col-md-6"><strong>Sudah dibayar:</strong> <?= $mata_uang_prb ?> <?=  number_format((float)$d['total_terbayar'],2,',','.') ?></div>
-      <div class="col-md-12"><strong>Sisa Tagihan:</strong> <span class="text-danger fw-bold"><?= $mata_uang_prb ?> <?=  number_format($sisa,2,',','.') ?></span></div>
-      <?php if (!empty($d['file_penawaran'])): ?>
-        <div class="col-12"><a class="btn btn-sm btn-outline-primary" target="_blank" rel="noopener" href="../../download_penawaran.php?file=<?= urlencode($d['file_penawaran']) ?>&amp;id_request=<?= $id_pr ?>"><i class="fas fa-file-pdf me-1"></i>Buka PDF Penawaran</a></div>
-      <?php endif; ?>
+    <form id="prb_aktual_form" onsubmit="event.preventDefault();simpanOtorisasiPRB(<?= $id ?>)">
+    <input type="hidden" id="csrf_prb_payment" value="<?= $h($_SESSION['csrf_prb_payment']??'') ?>">
+    <div class="alert alert-info small">Cocokkan SELURUH barang dengan nota. Koreksi salah input diperbolehkan dengan alasan wajib, selama subtotal sebelum diskon/PPN tetap. Jika barang kurang atau supplier berbeda, jangan verifikasi. Detail ban luar dikunci.</div>
+    <h6><?= $h($r['no_request']) ?></h6>
+    <div class="small mb-2">PO: <?= $h($r['no_po']) ?> | Supplier: <?= $h($r['nama_supplier']) ?> | Finance: <?= $h($r['status_bayar']) ?></div>
+    <div class="row g-2 mb-3 small">
+      <div class="col-6"><b>Total PO / tagihan:</b> <?= $currency ?> <?= number_format((float)$r['total_tagihan'],2,',','.') ?></div>
+      <div class="col-6"><b>Sudah terbayar:</b> <?= $currency ?> <?= number_format((float)$r['total_terbayar'],2,',','.') ?></div>
     </div>
-    <div class="row g-3">
-      <div class="col-md-4"><label class="fw-bold">Jenis Pembayaran </label>
-        <select id="prb_jenis" class="form-select"><option value="DP">DOWN PAYMENT (DP)</option><option value="LUNAS">PELUNASAN</option></select>
+    <?php foreach($details as $d): $o=prbActualOriginal($d);$ban=(int)$d['is_ban']===1;$lock=$ban?'disabled':'';$options=array_unique(array_merge([$o['satuan'],trim((string)$d['satuan_master'])],$units)); ?>
+    <div class="card mb-3 prb-aktual-item" data-id="<?= (int)$d['id_detail'] ?>" data-original="<?= $h(json_encode($o,JSON_UNESCAPED_UNICODE|JSON_THROW_ON_ERROR)) ?>">
+      <div class="card-header py-2 fw-bold small d-flex justify-content-between">
+        <span>Detail #<?= (int)$d['id_detail'] ?></span>
+        <?php if($ban): ?><span class="badge bg-secondary">BAN LUAR — terkunci</span><?php else: ?><span class="prb-change-badge badge bg-success">Sesuai input</span><?php endif; ?>
       </div>
-      <div class="col-md-4"><label class="fw-bold">Nominal Disetujui (<?= $mata_uang_prb ?>)</label>
-        <input id="prb_nominal" data-currency="<?= $mata_uang_prb ?>" type="number" class="form-control" min="0.01" step="0.01" max="<?= $sisa ?>" value="" placeholder="Isi nominal tanpa pemisah ribuan">
+      <div class="card-body row g-3">
+        <div class="col-md-4">
+          <div class="bg-light rounded p-3 small h-100">
+            <div class="text-muted fw-bold mb-2">DATA PURCHASING (ASLI)</div>
+            <div class="fw-bold"><?= $h($o['nama']) ?></div>
+            <div>Qty: <?= $h($o['qty'].' '.$o['satuan']) ?></div>
+            <div>Harga: <?= $currency ?> <?= number_format((float)$o['harga'],2,',','.') ?></div>
+            <div><?= $h($o['alokasi']) ?></div>
+            <div class="mt-2">Master barang: <?= $h($d['nama_master']??'-') ?></div>
+            <div>Satuan master: <?= $h($d['satuan_master']??'-') ?></div>
+          </div>
+        </div>
+        <div class="col-md-8">
+          <div class="row g-2">
+            <div class="col-12"><label class="form-label small fw-bold">Nama barang aktual</label><input class="form-control form-control-sm prb-field" data-field="nama" value="<?= $h($o['nama']) ?>" maxlength="150" required <?= $lock ?>></div>
+            <div class="col-6 col-sm-4"><label class="form-label small fw-bold">Qty aktual</label><input class="form-control form-control-sm prb-field" data-field="qty" type="number" min="0.0001" max="99999999999.9999" step="0.0001" value="<?= $h($o['qty']) ?>" required <?= $lock ?>></div>
+            <div class="col-6 col-sm-4"><label class="form-label small fw-bold">Satuan aktual</label><select class="form-select form-select-sm prb-field" data-field="satuan" required <?= $lock ?>><?php if($o['satuan']===''): ?><option value="" selected>Pilih satuan</option><?php endif; ?><?php foreach($options as $u): if($u==='')continue;?><option value="<?= $h($u) ?>" <?= $u===$o['satuan']?'selected':'' ?>><?= $h($u) ?></option><?php endforeach; ?></select></div>
+            <div class="col-12 col-sm-4"><label class="form-label small fw-bold">Harga satuan (<?= $currency ?>)</label><input class="form-control form-control-sm prb-field" data-field="harga" type="number" min="0" max="9999999999999.99" step="0.01" value="<?= $h($o['harga']) ?>" required <?= $lock ?>></div>
+            <div class="col-12"><label class="form-label small fw-bold">Alokasi aktual</label><select class="form-select form-select-sm prb-field" data-field="alokasi" <?= $lock ?>><option value="LANGSUNG PAKAI" <?= $o['alokasi']==='LANGSUNG PAKAI'?'selected':'' ?>>LANGSUNG PAKAI</option><option value="MASUK STOK" <?= $o['alokasi']==='MASUK STOK'?'selected':'' ?> <?= !$d['id_barang']&&$o['alokasi']!=='MASUK STOK'?'disabled':'' ?>>MASUK STOK</option></select></div>
+            <?php if(!$ban): ?><div class="col-12 prb-reason-wrap" hidden><label class="form-label small fw-bold">Alasan koreksi *</label><textarea class="form-control form-control-sm" data-field="alasan" maxlength="500" rows="2" placeholder="Jelaskan salah input berdasarkan nota aktual"></textarea></div><?php endif; ?>
+          </div>
+        </div>
       </div>
-      <div class="col-md-4"><label class="fw-bold">Sisa Tagihan (<?= $mata_uang_prb ?>)</label><input class="form-control" value="<?= $sisa ?>" readonly></div>
-        <div class="col-md-12">
-                <label class="fw-bold small">KETERANGAN <span class="text-danger">*</span></label>
-                <input type="text" id="modal_keterangan"
-                       class="form-control form-control-sm"
-                       value="<?= $h($d['keterangan']) ?>">
-            </div>
-      <div class="col-12"><label class="fw-bold">Catatan Manager</label><textarea id="prb_catatan" class="form-control" rows="2"></textarea></div>
     </div>
-    <div class="text-end mt-3"><button type="button" class="btn btn-success fw-bold" onclick="simpanOtorisasiPRB(<?= $id_pr ?>)">Setujui untuk Finance</button></div>
-    <?php
-    exit;
+    <?php endforeach; ?>
+    <div class="alert alert-secondary small" id="prb-total-preview" data-currency="<?= $currency ?>">
+       Subtotal awal: <b id="prb-total-awal">-</b> | Subtotal aktual: <b id="prb-total-aktual">-</b>
+       <div id="prb-total-status" class="fw-bold mt-1"></div>
+    </div>
+    <label>Tanggal Nota *</label><input type="date" id="prb_tgl_nota" class="form-control mb-2" max="<?= date('Y-m-d') ?>" required>
+    <label class="form-check mb-2"><input type="checkbox" class="form-check-input" id="prb_nota_cocok" required> Nota dan seluruh barang aktual telah dicocokkan.</label>
+    <label>Catatan Gudang</label><textarea id="prb_catatan" class="form-control" maxlength="2000"></textarea>
+    <button type="submit" id="prb-submit" class="btn btn-success mt-3" <?= !$details?'disabled':'' ?>>Konfirmasi seluruh barang diterima</button>
+    </form>
+    <?php exit;
 }
 
 if (!isset($_GET['id']) || !is_numeric($_GET['id'])) {
@@ -143,11 +132,11 @@ $role_login = strtolower(trim((string)($_SESSION['role'] ?? '')));
 $no_request_akses = trim((string)($s['no_request'] ?? ''));
 $is_prb = preg_match('/^PRB(?=[\-\/]|$)/i', $no_request_akses) === 1;
 
-if ($is_prb && !in_array($role_login, ['manager', 'administrator'], true)) {
+if ($is_prb || $role_login==='manager' || stripos((string)($s['no_pr']??''),'PRB')===0) {
     http_response_code(403);
     echo '<div class="alert alert-warning mb-0">'
        . '<i class="fas fa-lock me-1"></i>'
-       . 'Akses ditolak. Form verifikasi PR Besar (PRB) hanya dapat dibuka oleh Manager atau Administrator.'
+       . 'Akses baca saja atau PRB staging lama. Gunakan verifikasi PRB khusus.'
        . '</div>';
     exit;
 }

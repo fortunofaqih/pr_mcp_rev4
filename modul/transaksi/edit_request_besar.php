@@ -49,9 +49,7 @@ if (!$is_admin && !$is_owner) {
 $status_req = $pr['status_request'];
 $status_app = $pr['status_approval'];
 
-$status_boleh_edit = in_array($status_req, ['PENDING', 'PROSES']) 
-                     || $status_app == 'DITOLAK'
-                     || $status_app == 'MENUNGGU APPROVAL';
+$status_boleh_edit = empty($pr['void_by']) && ($status_req === 'PENDING' || ($status_req === 'BATAL' && $status_app === 'DITOLAK'));
 
 if (!$status_boleh_edit) {
     header("location:pr.php?pesan=tidak_bisa_edit");
@@ -291,6 +289,12 @@ textarea.input-keterangan:focus{min-height:70px;transition:.2s;}
         </div>
     </div>
 
+<div class="row g-3 mb-3">
+ <div class="col-md-4"><label class="section-label" for="jenis_prb">Jenis PRB *</label><select name="jenis_prb" id="jenis_prb" class="form-select" required><option value="">-- Pilih --</option><option value="BARANG" <?= ($pr['jenis_prb'] ?? '') === 'BARANG' ? 'selected' : '' ?>>BARANG</option><option value="JASA" <?= ($pr['jenis_prb'] ?? '') === 'JASA' ? 'selected' : '' ?>>JASA</option></select></div>
+ <div class="col-md-4"><label class="section-label" for="metode_bayar_prb">Jenis Pembayaran *</label><select name="metode_bayar_prb" id="metode_bayar_prb" class="form-select" required><option value="">-- Pilih --</option><option value="DP" <?= ($pr['metode_bayar_prb'] ?? '') === 'DP' ? 'selected' : '' ?>>DOWN PAYMENT (DP)</option><option value="FULL" <?= ($pr['metode_bayar_prb'] ?? '') === 'FULL' ? 'selected' : '' ?>>FULL BAYAR</option></select></div>
+ <div class="col-md-4" id="wrap_dp_prb" hidden><label class="section-label" for="nominal_dp_prb">Nominal DP (mata uang PO) *</label><input name="nominal_dp_prb" id="nominal_dp_prb" type="number" min="0.01" step="0.01" class="form-control" value="<?= htmlspecialchars((string)($pr['nominal_dp_prb'] ?? ''), ENT_QUOTES) ?>"></div>
+</div>
+<script>(function(){const m=document.getElementById('metode_bayar_prb'),n=document.getElementById('nominal_dp_prb'),w=document.getElementById('wrap_dp_prb');function sync(){const dp=m.value==='DP';w.hidden=!dp;n.required=dp;n.disabled=!dp;}m.addEventListener('change',sync);sync();})();</script>
     <!-- PENAMBAHAN: Mata Uang PRB / PO (wajib, mengikuti PRB existing) -->
     <div class="row g-3 mb-3">
         <div class="col-md-4">

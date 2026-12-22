@@ -85,6 +85,9 @@ $file_penawaran_sql = $nama_file_penawaran
 // ── 4. MULAI TRANSAKSI ───────────────────────────────────────
 mysqli_begin_transaction($koneksi);
 try {
+    require_once __DIR__ . "/prb_input_common.php";
+    [$jenis_prb,$metode_bayar_prb,$nominal_dp_prb] = prbInput($_POST);
+    $dp_sql = $nominal_dp_prb === null ? "NULL" : $nominal_dp_prb;
 
     // INSERT header tr_request
     $sql_header = "INSERT INTO tr_request
@@ -92,13 +95,13 @@ try {
          status_request, kategori_pr, status_approval,
          approve1_by, approve1_at, approve2_by, approve2_at,
          approve3_by, approve3_at, need_approve3, approve3_target,
-         keterangan, file_penawaran, created_by)
+         keterangan, file_penawaran, created_by, jenis_prb, metode_bayar_prb, nominal_dp_prb)
         VALUES
         ('$no_request','$tgl_request','$nama_pemesan','$nama_pembeli',
          'PENDING','BESAR','MENUNGGU APPROVAL',
          NULL, NULL, NULL, NULL,
          NULL, NULL, 0, NULL,
-         '$keterangan', $file_penawaran_sql, '$created_by')";
+         '$keterangan', $file_penawaran_sql, '$created_by', '$jenis_prb', '$metode_bayar_prb', $dp_sql)";
 
     if (!mysqli_query($koneksi, $sql_header)) {
         throw new Exception("Gagal simpan header: " . mysqli_error($koneksi));
@@ -156,6 +159,7 @@ try {
         $tgl_terakhir_beli_sql = $tgl_terakhir_beli ? "'$tgl_terakhir_beli'" : "NULL";
 
         if ($jumlah <= 0) continue;
+        prbCheckJasa($jenis_prb,$tipe,$is_ban);
 
         // Auto-fill nama dari master jika kosong
         if ($id_barang > 0 && empty($nama_manual)) {
@@ -193,6 +197,7 @@ try {
     $total_po    = $subtotal_total - $diskon;
     $ppn_nominal = $total_po * ($ppn_persen / 100);
     $grand_total = $total_po + $ppn_nominal;
+    prbCheckTotal($grand_total,$nominal_dp_prb);
 
     // ── GENERATE NOMOR PO (RESET KE 1 SETIAP BULAN) ──────────
     // Format: MCP-0001/IX/26

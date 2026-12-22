@@ -1,4 +1,5 @@
 <?php
+// data_pembelian_finance.php - menampilkan data pembelian untuk laporan
 session_start();
 require_once __DIR__ . '/../../config/koneksi.php';
 require_once __DIR__ . '/../../auth/check_session.php';
@@ -75,6 +76,11 @@ $data_tampil = [];
 $harga_array = [];
 
 while ($row = mysqli_fetch_assoc($query)) {
+    // REV3 PRB: satuan aktual hasil verifikasi Gudang, fallback existing jika kosong.
+    $satuan_aktual = trim((string)($row['prb_satuan_aktual'] ?? ''));
+    $row['satuan_final'] = $satuan_aktual !== ''
+        ? $satuan_aktual
+        : (!empty($row['satuan_master']) ? $row['satuan_master'] : 'PCS');
     $data_tampil[] = $row;
     if ($row['harga'] > 0) { $harga_array[] = (float)$row['harga']; }
 }
@@ -301,7 +307,7 @@ if ($filter_petugas > 0) {
                             $total_bayar      = $row['qty'] * $row['harga'];
                             $is_termurah      = ($row['harga'] == $harga_termurah && $harga_termurah > 0);
                             $merk_tampil      = !empty($row['merk_beli']) ? $row['merk_beli'] : ($row['merk_master'] ?? '-');
-                            $satuan           = !empty($row['satuan_master']) ? $row['satuan_master'] : 'PCS';
+                            $satuan           = $row['satuan_final'];
                             $tgl_display      = ($row['tgl_beli_barang'] == '0000-00-00' || empty($row['tgl_beli_barang'])) 
                                                 ? '<span class="text-muted small">-</span>' 
                                                 : date('d/m/y', strtotime($row['tgl_beli_barang']));
@@ -311,12 +317,12 @@ if ($filter_petugas > 0) {
                         <td class="text-center fw-bold text-muted"><?= $tgl_display ?></td>
                         <td class="small"><?= substr($row['supplier'], 0, 25) ?></td>
                         <td>
-                            <div class="fw-bold"><?= $row['nama_barang_beli'] ?></div>
+                            <div class="fw-bold"><?= htmlspecialchars((string)$row['nama_barang_beli'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></div>
                             <small class="text-primary fw-bold" style="font-size: 10px;"><?= $merk_tampil ?></small>
                         </td>
                         <td class="text-center">
                             <div class="fw-bold"><?= (float)$row['qty'] ?></div>
-                            <div class="text-muted fw-bold" style="font-size: 9px;"><?= strtoupper($satuan) ?></div>
+                            <div class="text-muted fw-bold" style="font-size: 9px;"><?= htmlspecialchars(strtoupper($satuan), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?></div>
                         </td>
                         <td class="text-end">
                             <?php if ($is_termurah): ?>
@@ -390,11 +396,11 @@ foreach ($data_tampil as $row) {
         $ket_final = $row['alokasi_stok'] ?? '-';
     }
 
-    $satuan_print = !empty($row['satuan_master']) ? strtoupper($row['satuan_master']) : 'PCS';
+    $satuan_print = htmlspecialchars(strtoupper($row['satuan_final']), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
     $print_rows[] = [
         'tgl'      => $tgl_format,
         'supplier' => strtoupper(substr($row['supplier'] ?? '-', 0, 20)),
-        'barang'   => strtoupper($row['nama_barang_beli']),
+        'barang'   => htmlspecialchars(strtoupper((string)$row['nama_barang_beli']), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
         'merk'     => strtoupper($row['merk_beli'] ?? ''),
         'qty'      => number_format((float)$row['qty'], 2, ',', '.'),
         'satuan'   => $satuan_print,
@@ -450,7 +456,7 @@ var tglMaxPicker = flatpickr("#tgl_max_display", {
 });
 
 var PRINT_DATA = {
-    rows       : <?php echo json_encode($print_rows, JSON_HEX_APOS | JSON_HEX_QUOT); ?>,
+    rows       : <?php echo json_encode($print_rows, JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_TAG | JSON_HEX_AMP | JSON_INVALID_UTF8_SUBSTITUTE); ?>,
     grandTotal : "Rp <?php echo number_format($grand_total_print, 0, ',', '.'); ?>",
     totalItem  : <?php echo count($data_tampil); ?>,
     periode    : "<?php echo ($tgl_min && $tgl_max) ? date('d/m/Y', strtotime($tgl_min)).' s/d '.date('d/m/Y', strtotime($tgl_max)) : 'Semua Data'; ?>",

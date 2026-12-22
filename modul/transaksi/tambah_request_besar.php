@@ -465,7 +465,7 @@ textarea.input-keterangan:focus { min-height: 70px; transition: .2s; }
     </div>
     <div class="mt-1 text-muted" style="font-size:.72rem;">* Manager ke-3 opsional, ditentukan Manager ke-1</div>
     <div class="mt-1 text-muted" style="font-size:.72rem;">* Mata uang wajib dipilih. Jika USD, sistem otomatis menambahkan penanda USD ke setiap Catatan Detail.</div>
-    <div class="mt-1 text-muted" style="font-size:.72rem;">* PRB langsung tampil pada tab Verifikasi Pembelian → PR Besar. Verifikasi pembayaran DP/Lunas dilakukan setelah approval PR selesai; pembayaran aktual dicatat Finance.</div>
+    <div class="mt-1 text-muted" style="font-size:.72rem;">* PRB menunggu approval pimpinan. Jenis dan metode pembayaran dicatat untuk proses verifikasi berikutnya.</div>
 </div>
 
 <!-- ══ HEADER FORM ════════════════════════════════════ -->
@@ -493,6 +493,12 @@ textarea.input-keterangan:focus { min-height: 70px; transition: .2s; }
     </div>
 </div>
 
+<div class="row g-3 mb-3">
+ <div class="col-md-4"><label class="section-label" for="jenis_prb">Jenis PRB *</label><select name="jenis_prb" id="jenis_prb" class="form-select" required><option value="">-- Pilih --</option><option value="BARANG" >BARANG</option><option value="JASA" >JASA</option></select></div>
+ <div class="col-md-4"><label class="section-label" for="metode_bayar_prb">Jenis Pembayaran *</label><select name="metode_bayar_prb" id="metode_bayar_prb" class="form-select" required><option value="">-- Pilih --</option><option value="DP" >DOWN PAYMENT (DP)</option><option value="FULL" >FULL BAYAR</option></select></div>
+ <div class="col-md-4" id="wrap_dp_prb" hidden><label class="section-label" for="nominal_dp_prb">Nominal DP (mata uang PO) *</label><input name="nominal_dp_prb" id="nominal_dp_prb" type="number" min="0.01" step="0.01" class="form-control" value=""></div>
+</div>
+<script>(function(){const m=document.getElementById('metode_bayar_prb'),n=document.getElementById('nominal_dp_prb'),w=document.getElementById('wrap_dp_prb');function sync(){const dp=m.value==='DP';w.hidden=!dp;n.required=dp;n.disabled=!dp;}m.addEventListener('change',sync);sync();})();</script>
 <!-- REVISI MATA UANG PRB: wajib dipilih untuk satu PR/PO -->
 <div class="row g-2 g-md-3 mb-3">
     <div class="col-12 col-md-3">

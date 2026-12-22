@@ -86,8 +86,16 @@ if ($status_app === 'APPROVED 2') {
 
 // ========== PROSES TRANSACTION ==========
 mysqli_begin_transaction($koneksi);
+require_once __DIR__ . "/../transaksi/prb_alur_common.php";
 
 try {
+    // Lock ulang sebelum perubahan, cegah dua approval bersamaan.
+    if ($pr['kategori_pr']==='BESAR') prbQ($koneksi,"SELECT id_request FROM tr_prb_pembayaran WHERE id_request=$id FOR UPDATE");
+    $fresh=prbRow($koneksi,"SELECT * FROM tr_request WHERE id_request=$id FOR UPDATE");
+    if (!$fresh || $fresh['status_approval']!==$status_app || $fresh['status_request']!==$status_req || !empty($fresh['void_by'])) throw new Exception('Data berubah. Muat ulang approval.');
+    $pr=$fresh;
+    $username_saya=mysqli_real_escape_string($koneksi,$username_saya);
+
     
     // =========================================================
     // TINDAKAN: TOLAK
@@ -238,6 +246,7 @@ try {
                     throw new Exception("Gagal update PO ke OPEN: " . mysqli_error($koneksi));
                 }
                 
+                if ($pr['kategori_pr']==='BESAR' && !empty($pr['jenis_prb'])) prbAfterApproval($koneksi,$id,$_SESSION['username']);
                 mysqli_commit($koneksi);
                 header("location:approval_pimpinan.php?pesan=approve_final_berhasil");
                 exit;
@@ -291,7 +300,8 @@ try {
                 throw new Exception("Gagal update PO ke OPEN (M3): " . mysqli_error($koneksi));
             }
             
-            mysqli_commit($koneksi);
+            if ($pr['kategori_pr']==='BESAR' && !empty($pr['jenis_prb'])) prbAfterApproval($koneksi,$id,$_SESSION['username']);
+                mysqli_commit($koneksi);
             header("location:approval_pimpinan.php?pesan=approve3_berhasil");
             exit;
         }

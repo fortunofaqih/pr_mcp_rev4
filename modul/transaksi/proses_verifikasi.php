@@ -43,77 +43,25 @@ function prb_is_approver($row, $koneksi) {
 }
 
 // OTORISASI PEMBAYARAN PRB (TERPISAH DARI REALISASI PEMBELIAN)
-// Mutasi stok dan is_dibeli TIDAK dilakukan di cabang ini.
+// Verifikasi penerimaan PRB BARANG; stok berdasarkan data aktual yang valid.
 // ============================================================
 if (strtoupper(trim((string)($_POST['aksi'] ?? ''))) === 'PRB_VERIFIKASI') {
     try {
-        $role = strtolower(trim((string)($_SESSION['role'] ?? '')));
-        if (!in_array($role, ['manager','administrator'], true)) {
-            throw new Exception('Hanya Manager atau Administrator yang dapat memverifikasi pembayaran PRB.');
-        }
-        if (empty($_SESSION['csrf_prb_payment']) || !hash_equals($_SESSION['csrf_prb_payment'], (string)($_POST['csrf_prb_payment']??''))) {
-            throw new Exception('Token keamanan tidak valid. Muat ulang halaman.');
-        }
-        $id_pr = (int)($_POST['id_request'] ?? 0);
-        $jenis = strtoupper(trim((string)($_POST['jenis_bayar'] ?? '')));
-        $nominal_raw = trim((string)($_POST['nominal'] ?? ''));
-        if ($id_pr <= 0 || !in_array($jenis, ['DP','LUNAS'], true) ||
-            !preg_match('/^\d+(?:\.\d{1,2})?$/', $nominal_raw)) {
-            throw new Exception('Parameter jenis/nominal pembayaran tidak valid. Gunakan angka tanpa pemisah ribuan.');
-        }
-        $nominal_sen = (int)round((float)$nominal_raw * 100);
-        if ($nominal_sen <= 0) throw new Exception('Nominal harus lebih dari nol.');
-        mysqli_begin_transaction($koneksi);
-        $q = mysqli_query($koneksi, "SELECT r.id_request, r.status_request, r.status_approval, r.kategori_pr,
-                              r.no_request, r.void_by, r.approve1_by, r.approve2_by, r.approve3_by, b.*
-                              FROM tr_request r
-                              JOIN tr_prb_pembayaran b ON b.id_request=r.id_request
-                              WHERE r.id_request=$id_pr FOR UPDATE");
-        if (!$q || !($r = mysqli_fetch_assoc($q))) throw new Exception('Data verifikasi pembayaran PRB tidak ditemukan.');
-        if ($r['kategori_pr'] !== 'BESAR' || stripos($r['no_request'], 'PRB') !== 0)
-            throw new Exception('Fitur ini hanya untuk PR Besar.');
-        if (in_array($r['status_request'], ['BATAL','SELESAI'], true) || !empty($r['void_by']))
-            throw new Exception('PR sudah batal/selesai, tidak dapat disetujui untuk pembayaran.');
-        if (!in_array($r['status_approval'], ['APPROVED 2','APPROVED'], true) ||
-            empty($r['approve1_by']) || empty($r['approve2_by']))
-            throw new Exception('Approval PR minimal dua manager harus selesai sebelum pembayaran dapat disetujui.');
-        if (!prb_is_approver($r, $koneksi))
-            throw new Exception('Hanya manager yang pernah menyetujui PRB ini (atau Administrator) dapat memverifikasi pembayaran.');
-        if (!in_array($r['status_bayar'], ['MENUNGGU_VERIFIKASI','DP_TERBAYAR'], true))
-            throw new Exception('Masih ada otorisasi pembayaran tertunda atau PRB sudah lunas.');
-        $qpo = mysqli_query($koneksi, "SELECT id_supplier, status_po, grand_total FROM tr_purchase_order
-                                      WHERE id_request=$id_pr ORDER BY id_po DESC LIMIT 1 FOR UPDATE");
-        if (!$qpo || !($po=mysqli_fetch_assoc($qpo)) || (int)$po['id_supplier'] <= 0 || $po['status_po']==='BATAL')
-            throw new Exception('Supplier/PO tidak valid untuk pembayaran.');
-        // Nominal menggunakan snapshot grand total saat PR dibuat, tidak terima total dari browser.
-        $total_sen = (int)round((float)$r['total_tagihan']*100);
-        $paid_sen = (int)round((float)$r['total_terbayar']*100);
-        $sisa_sen = $total_sen - $paid_sen;
-        if ($sisa_sen <= 0) throw new Exception('Tagihan sudah lunas.');
-        if ($jenis === 'DP' && ($nominal_sen >= $sisa_sen))
-            throw new Exception('DP harus lebih kecil dari sisa tagihan. Pilih LUNAS untuk seluruh sisa.');
-        if ($jenis === 'LUNAS' && $nominal_sen !== $sisa_sen)
-            throw new Exception('Nominal LUNAS harus sama persis dengan sisa tagihan.');
-        $jenis_db = $jenis === 'LUNAS' ? ($paid_sen > 0 ? 'PELUNASAN' : 'LUNAS') : 'DP';
-        $aksi_log = 'VERIFIKASI_' . $jenis_db;
-        $nominal_sql = number_format($nominal_sen/100,2,'.','');
-        $actor = mysqli_real_escape_string($koneksi,(string)$_SESSION['username']);
-        $catatan = mysqli_real_escape_string($koneksi,trim((string)($_POST['catatan'] ?? '')));
-        $upd = "UPDATE tr_prb_pembayaran SET status_bayar='MENUNGGU_FINANCE',
-                jenis_disetujui='$jenis_db', nominal_disetujui=$nominal_sql,
-                verified_by='$actor', verified_at=NOW(), catatan_verifikasi='$catatan'
-                WHERE id_request=$id_pr";
-        if (!mysqli_query($koneksi, $upd)) throw new Exception(mysqli_error($koneksi));
-        $log = "INSERT INTO tr_prb_pembayaran_log (id_request,aksi,nominal,catatan,actor)
-                VALUES ($id_pr,'$aksi_log',$nominal_sql,'$catatan','$actor')";
-        if (!mysqli_query($koneksi, $log)) throw new Exception(mysqli_error($koneksi));
-        mysqli_commit($koneksi);
-        echo json_encode(['status'=>'ok','aksi'=>'PRB_VERIFIKASI',
-            'message'=>'Otorisasi pembayaran disetujui dan masuk antrean Finance.']);
-    } catch (Throwable $e) {
-        try { mysqli_rollback($koneksi); } catch (Throwable $ignored) {}
-        echo json_encode(['status'=>'error','message'=>$e->getMessage()]);
-    }
+        if (($_SESSION['role']??'')!=='admin_gudang') throw new DomainException('Hanya Admin Gudang.');
+        if (empty($_SESSION['csrf_prb_payment']) || !hash_equals($_SESSION['csrf_prb_payment'],(string)($_POST['csrf_prb_payment']??''))) throw new DomainException('Token tidak valid.');
+        $id=(int)($_POST['id_request']??0); $actor=trim((string)($_SESSION['username']??''));
+        if($id<=0||$actor==='')throw new DomainException('Parameter tidak valid.');
+        require_once __DIR__.'/prb_alur_common.php';
+        if (!mysqli_begin_transaction($koneksi)) throw new RuntimeException('Gagal memulai transaksi.');
+        if (($_POST['nota_cocok']??'')!=='1') throw new DomainException('Konfirmasi kecocokan nota dan barang wajib.');
+        $raw=$_POST['prb_items']??null;
+        if(!is_string($raw))throw new DomainException('Data aktual belum dikirim. Muat ulang form.');
+        $items=json_decode($raw,true);
+        if(!is_array($items))throw new DomainException('Data aktual tidak valid.');
+        $final=prbWarehouse($koneksi,$id,$actor,prbText($_POST['catatan']??'',2000,'Catatan Gudang',false),(string)($_POST['tgl_nota']??''),$items);
+        if (!mysqli_commit($koneksi)) throw new RuntimeException('Gagal menyimpan transaksi.');
+        echo json_encode(['status'=>'ok','message'=>($final>0?'Gudang terverifikasi. Buku Pembelian tercatat.':'Gudang terverifikasi. Stok diperbarui sesuai alokasi; menunggu pembayaran lunas jika belum lunas.')]);
+    } catch(Throwable $e){try{mysqli_rollback($koneksi);}catch(Throwable $ignored){} if(!$e instanceof DomainException)error_log('PRB gudang error id='.($id??0).': '.$e->getMessage()); echo json_encode(['status'=>'error','message'=>$e instanceof DomainException?$e->getMessage():'Verifikasi gagal disimpan. Periksa PHP error log.']);}
     exit;
 }
 
@@ -155,10 +103,10 @@ if ($no_request_akses === '') {
 
 $is_prb = preg_match('/^PRB(?=[\-\/]|$)/i', $no_request_akses) === 1;
 $role_login = strtolower(trim((string)($_SESSION['role'] ?? '')));
-if ($is_prb && !in_array($role_login, ['manager', 'administrator'], true)) {
+if ($is_prb || ($id_request_akses = (int)($stg['id_request']??0)) > 0 && mysqli_num_rows(mysqli_query($koneksi, "SELECT id_request FROM tr_request WHERE id_request=$id_request_akses AND kategori_pr='BESAR'")) > 0) {
     echo json_encode([
         'status'  => 'error',
-        'message' => 'Akses ditolak. Verifikasi PR Besar (PRB) hanya dapat dilakukan oleh Manager atau Administrator.'
+        'message' => 'PRB tidak boleh diproses melalui staging lama. Gunakan verifikasi PRB khusus; rekonsiliasi staging lama dahulu.'
     ]);
     exit;
 }
@@ -166,6 +114,7 @@ if ($is_prb && !in_array($role_login, ['manager', 'administrator'], true)) {
 // END REVISI HAK AKSES PRB
 // ============================================================
 
+if ($role_login === 'manager') { echo json_encode(['status'=>'error','message'=>'Manager hanya dapat melihat.']); exit; }
 $catatan    = strtoupper(trim(mysqli_real_escape_string($koneksi, $_POST['catatan'] ?? '')));
 $verified   = mysqli_real_escape_string($koneksi, $username);
 $id_detail  = (int)$stg['id_request_detail'];
