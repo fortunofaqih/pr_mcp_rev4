@@ -189,22 +189,118 @@ while ($row = $result->fetch_assoc()) {
 $stmt->close();
 
 /* =========================================================
-   HITUNG ROWSPAN PER OLI
+   REKAP KELUAR SESUAI FILTER (SELURUH DATA AKTIF)
    ========================================================= */
 
-$rowspanOli = [];
+// Gunakan filter yang sama dengan detail, tetapi tanpa LIMIT 500.
+$whereKeluar = $where;
+if (!in_array("r.status_transaksi = 'AKTIF'", $whereKeluar, true)) {
+    $whereKeluar[] = "r.status_transaksi = 'AKTIF'";
+}
+$whereKeluar[] = "r.jenis_transaksi = 'KELUAR'";
+$whereKeluarSql = 'WHERE ' . implode(' AND ', $whereKeluar);
 
-foreach ($rows as $r) {
-    $id = (int)$r['id_oli'];
+// Kelompokkan berdasarkan ID kendaraan agar perubahan plat tidak
+// memecah rekap. Data lama tanpa ID dicocokkan ke master hanya
+// jika plat tersebut unik; jika tidak, tetap memakai plat riwayat.
+$sqlKeluar = "
+    SELECT
+        x.kelompok,
+        x.kendaraan_id,
+        MAX(x.plat) AS plat,
+        SUM(x.jumlah) AS total_keluar
+    FROM (
+        SELECT
+            CASE WHEN r.tujuan_tipe = 'KENDARAAN'
+                 THEN 'KENDARAAN' ELSE 'NON_KENDARAAN' END AS kelompok,
+            CASE WHEN r.tujuan_tipe = 'KENDARAAN'
+                 THEN COALESCE(NULLIF(r.id_mobil, 0), mp.id_mobil)
+                 ELSE NULL END AS kendaraan_id,
+            CASE WHEN r.tujuan_tipe = 'KENDARAAN' THEN
+                COALESCE(
+                    NULLIF(TRIM(mi.plat_nomor), '') COLLATE utf8mb4_general_ci,
+                    NULLIF(TRIM(mp.plat_nomor), '') COLLATE utf8mb4_general_ci,
+                    NULLIF(TRIM(r.tujuan_nama), '') COLLATE utf8mb4_general_ci,
+                    'Plat tidak tercatat'
+                )
+                ELSE NULL END AS plat,
+            r.jumlah
+        FROM riwayat_oli r
+        JOIN master_oli o ON o.id_oli = r.id_oli
+        LEFT JOIN master_mobil mi
+            ON r.tujuan_tipe = 'KENDARAAN' AND mi.id_mobil = r.id_mobil
+        LEFT JOIN (
+            SELECT
+                TRIM(plat_nomor) COLLATE utf8mb4_general_ci AS plat_nomor,
+                MAX(id_mobil) AS id_mobil
+            FROM master_mobil
+            WHERE NULLIF(TRIM(plat_nomor), '') IS NOT NULL
+            GROUP BY TRIM(plat_nomor) COLLATE utf8mb4_general_ci
+            HAVING COUNT(*) = 1
+        ) mp
+            ON r.tujuan_tipe = 'KENDARAAN'
+           AND (r.id_mobil IS NULL OR r.id_mobil = 0)
+           AND mp.plat_nomor = TRIM(r.tujuan_nama) COLLATE utf8mb4_general_ci
+        $whereKeluarSql
+    ) x
+    GROUP BY x.kelompok, x.kendaraan_id,
+             CASE WHEN x.kendaraan_id IS NULL THEN x.plat ELSE NULL END
+    ORDER BY x.kelompok, plat, x.kendaraan_id
+";
 
-    if (!isset($rowspanOli[$id])) {
-        $rowspanOli[$id] = 0;
+$stmtKeluar = $koneksi->prepare($sqlKeluar);
+$stmtKeluar->bind_param($types, ...$params);
+$stmtKeluar->execute();
+$resKeluar = $stmtKeluar->get_result();
+
+$rekapKeluarKendaraan = [];
+$totalKeluarKendaraan = 0.0;
+$totalKeluarNonKendaraan = 0.0;
+
+while ($rekap = $resKeluar->fetch_assoc()) {
+    if ($rekap['kelompok'] === 'KENDARAAN') {
+        $rekapKeluarKendaraan[] = $rekap;
+        $totalKeluarKendaraan += (float)$rekap['total_keluar'];
+    } else {
+        $totalKeluarNonKendaraan += (float)$rekap['total_keluar'];
     }
+}
+$stmtKeluar->close();
 
-    $rowspanOli[$id]++;
+// Normalisasi khusus kode forklift F + angka pada rekap.
+// Contoh: F 1 [JULIANTO], F 1, dan F1 adalah kode yang sama.
+// Tidak mengubah master/riwayat, tidak menggabungkan plat kendaraan umum.
+$rekapKendaraanNormal = [];
+$indexForklift = [];
+
+foreach ($rekapKeluarKendaraan as $rekap) {
+    $plat = trim((string)($rekap['plat'] ?? ''));
+
+    if (preg_match('/^F\s*([0-9]+)(?:\s*\[[^\[\]]*\])?$/iD', $plat, $match)) {
+        $kodeForklift = 'F' . $match[1];
+
+        if (isset($indexForklift[$kodeForklift])) {
+            $index = $indexForklift[$kodeForklift];
+            $rekapKendaraanNormal[$index]['total_keluar'] +=
+                (float)$rekap['total_keluar'];
+        } else {
+            $indexForklift[$kodeForklift] = count($rekapKendaraanNormal);
+            $rekap['plat'] = $kodeForklift;
+            $rekap['total_keluar'] = (float)$rekap['total_keluar'];
+            $rekapKendaraanNormal[] = $rekap;
+        }
+    } else {
+        // Pertahankan hasil pengelompokan berdasarkan ID/plat yang sudah ada.
+        $rekapKendaraanNormal[] = $rekap;
+    }
 }
 
-$oliSudahTampil = [];
+$rekapKeluarKendaraan = $rekapKendaraanNormal;
+usort($rekapKeluarKendaraan, static function ($a, $b) {
+    return strnatcasecmp((string)$a['plat'], (string)$b['plat']);
+});
+
+$totalKeluarKeseluruhan = $totalKeluarKendaraan + $totalKeluarNonKendaraan;
 
 /* =========================================================
    HELPERS
@@ -406,6 +502,52 @@ body {
     }
 }
 
+
+.rekap-keluar-wrap { margin: 12px 0 18px; }
+.rekap-keluar-judul { font-weight: bold; font-size: 12px; margin-bottom: 3px; }
+.rekap-keluar-info { font-size: 11px; margin-bottom: 6px; }
+.rekap-keluar-wrap table { border-collapse: collapse; width: 100%; }
+.rekap-keluar-wrap th { background: #8a4b08; color: #fff; }
+.rekap-keluar-wrap th, .rekap-keluar-wrap td { border: 1px solid #aaa; padding: 5px 8px; font-size: 11px; }
+.rekap-keluar-wrap .rekap-keluar-totals td { font-weight: bold; background: #fff8e8; }
+.rekap-keluar-wrap .rekap-keluar-total td { background: #f5d28b; }
+
+/* Pisahkan bagian detail hanya pada cetak/PDF, bukan pratinjau layar. */
+.detail-transaksi { margin-top: 18px; }
+.detail-judul { font-size: 13px; margin: 0 0 4px; font-weight: bold; }
+.detail-periode { font-size: 11px; margin: 0 0 8px; }
+
+@media print {
+    .detail-transaksi {
+        page-break-before: always;
+        break-before: page;
+        margin-top: 0;
+    }
+
+    /* Tabel boleh berlanjut ke halaman baru, tetapi baris tetap utuh. */
+    .rekap-keluar-wrap, .rekap-keluar-wrap table, .t, .t tbody {
+        page-break-inside: auto;
+        break-inside: auto;
+    }
+    .rekap-keluar-wrap thead, .t thead {
+        display: table-header-group;
+    }
+    .rekap-keluar-wrap tr, .t tr, .saldo-table tr {
+        page-break-inside: avoid;
+        break-inside: avoid;
+    }
+
+    /* Tiga total hanya tampil sekali dan diupayakan tetap satu blok. */
+    .rekap-keluar-totals {
+        page-break-inside: avoid;
+        break-inside: avoid;
+    }
+    .rekap-keluar-judul, .rekap-keluar-info, .detail-judul, .detail-periode {
+        page-break-after: avoid;
+        break-after: avoid;
+    }
+}
+
 </style>
 
 </head>
@@ -495,9 +637,39 @@ body {
     <?php endif; ?>
 
 
+<div class="rekap-keluar-wrap">
+    <div class="rekap-keluar-judul">REKAP PENGELUARAN OLI PER KENDARAAN</div>
+    <div class="rekap-keluar-info">Periode <?= date('d/m/Y', strtotime($startDate)) ?> s/d <?= date('d/m/Y', strtotime($endDate)) ?> | Sesuai filter jenis oli dan transaksi (hanya transaksi aktif).</div>
+    <table class="rekap-keluar">
+        <thead>
+            <tr><th style="width:10%;text-align:center;">No</th><th>KENDARAAN</th><th style="width:28%;text-align:right;">Keluar (L)</th></tr>
+        </thead>
+        <tbody>
+        <?php foreach ($rekapKeluarKendaraan as $i => $rekap): ?>
+            <tr>
+                <td style="text-align:center;"><?= $i + 1 ?></td>
+                <td><?= h($rekap['plat']) ?></td>
+                <td style='text-align:right;'><?= number_format((float)$rekap['total_keluar'], 2) ?></td>
+            </tr>
+        <?php endforeach; ?>
+        <?php if (!$rekapKeluarKendaraan): ?>
+            <tr><td colspan="3" style="text-align:center;">Tidak ada pengeluaran untuk kendaraan pada filter ini.</td></tr>
+        <?php endif; ?>
+        </tbody>
+        <tbody class="rekap-keluar-totals">
+            <tr><td colspan="2">TOTAL KELUAR KENDARAAN</td><td style='text-align:right;'><?= number_format((float)$totalKeluarKendaraan, 2) ?></td></tr>
+            <tr><td colspan="2">TOTAL KELUAR NONKENDARAAN</td><td style='text-align:right;'><?= number_format((float)$totalKeluarNonKendaraan, 2) ?></td></tr>
+            <tr class="rekap-keluar-total"><td colspan="2">TOTAL PENGELUARAN KESELURUHAN</td><td style='text-align:right;'><?= number_format((float)$totalKeluarKeseluruhan, 2) ?></td></tr>
+        </tbody>
+    </table>
+</div>
+
     <!-- ================================================= -->
     <!-- DETAIL TRANSAKSI                                   -->
     <!-- ================================================= -->
+    <section class="detail-transaksi">
+        <div class="detail-judul">DETAIL TRANSAKSI OLI</div>
+        <div class="detail-periode">Periode <?= h($periodeText) ?> | Filter: <?= h($filterText) ?><?= $jenisFilter !== '' ? ' | Jenis: ' . h(labelOliMutasi($jenisFilter)) : '' ?></div>
     <table class="t">
 
     <colgroup>
@@ -549,12 +721,6 @@ body {
 
             $idOli = (int)$r['id_oli'];
 
-            $tampilkanOli = !isset($oliSudahTampil[$idOli]);
-
-            if ($tampilkanOli) {
-                $oliSudahTampil[$idOli] = true;
-            }
-
             if ($lastIdOli !== $idOli) {
                 $no = 1;
                 $lastIdOli = $idOli;
@@ -592,17 +758,9 @@ body {
             <?= date('d/m/Y', strtotime($r['tanggal'])) ?>
         </td>
 
-        <?php if ($tampilkanOli): ?>
-
-            <td
-                class="bold center"
-                rowspan="<?= (int)$rowspanOli[$idOli] ?>"
-                style="vertical-align: middle;"
-            >
-                <?= h($r['nama_oli']) ?>
-            </td>
-
-        <?php endif; ?>
+        <td class="bold center">
+            <?= h($r['nama_oli']) ?>
+        </td>
 
         <td>
             <?= h(labelOliMutasi($r['jenis_mutasi'])) ?>
@@ -655,6 +813,7 @@ body {
     </tbody>
 
     </table>
+    </section>
 
 </div>
 
